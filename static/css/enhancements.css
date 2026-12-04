@@ -1,0 +1,411 @@
+.notice-info {
+  border: 1px solid #dfe8f7;
+  color: #536785;
+  background: #f5f8fd;
+}
+
+.notice-info > i { color: #6381b5; }
+.notice-info strong { color: #354d73; }
+
+.metric-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.metric-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.metric-extra {
+  margin-top: 11px;
+  color: #8792a2;
+  font-size: 9px;
+}
+
+.estimate-range {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  color: #9ba8ba;
+  font-size: 9px;
+}
+.estimate-range strong {
+  color: #f5c5a9;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.market-caveat { margin-bottom: 15px; }
+.recommendation-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, .75fr) minmax(0, 1.25fr);
+  align-items: start;
+  gap: 14px;
+}
+.recommendation-form-panel,
+.recommendations-results { min-width: 0; padding: 20px; }
+.recommendation-price-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0 17px;
+}
+.recommendation-price-range .field-group input {
+  width: 100%;
+  height: 39px;
+  padding: 0 52px 0 11px;
+  outline: 0;
+  border: 1px solid #e6eaf0;
+  border-radius: 6px;
+  color: #344258;
+  background: #fff;
+  font-size: 10px;
+}
+.recommendation-price-range .field-group input:focus {
+  border-color: #f1a47d;
+  box-shadow: 0 0 0 3px rgba(244,123,63,.1);
+}
+.recommendation-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 12px;
+}
+.recommendation-filter-grid .field-group input,
+.recommendation-filter-grid .field-group select {
+  width: 100%;
+  height: 39px;
+  padding: 0 11px;
+  outline: 0;
+  border: 1px solid #e6eaf0;
+  border-radius: 6px;
+  color: #344258;
+  background: #fff;
+  font-size: 10px;
+}
+.recommendation-filter-grid .field-group input:focus,
+.recommendation-filter-grid .field-group select:focus {
+  border-color: #f1a47d;
+  box-shadow: 0 0 0 3px rgba(244,123,63,.1);
+}
+.recommendation-filter-grid .select-shell select { appearance: none; padding-right: 30px; }
+.recommendations-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.recommendations-heading h3 {
+  margin: 5px 0 0;
+  color: #233149;
+  font-family: Manrope, sans-serif;
+  font-size: 15px;
+}
+.recommendations-heading > i {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  color: #d97742;
+  background: #fff2e9;
+  font-size: 18px;
+}
+.recommendation-placeholder {
+  display: grid;
+  min-height: 225px;
+  align-content: center;
+  justify-items: center;
+  padding: 20px;
+  color: #9aa4b0;
+  text-align: center;
+}
+.recommendation-placeholder[hidden] { display: none; }
+.recommendation-placeholder > i { color: #d39470; font-size: 27px; }
+.recommendation-placeholder p {
+  max-width: 280px;
+  margin: 11px 0 0;
+  font-size: 10px;
+  line-height: 1.7;
+}
+.recommendation-list { display: grid; gap: 10px; }
+.recommendation-card {
+  padding: 14px;
+  border: 1px solid #edf0f3;
+  border-radius: 9px;
+  background: linear-gradient(120deg, #fff, #fcfcfd);
+}
+.recommendation-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.recommendation-card-heading h4 {
+  margin: 0;
+  color: #29374d;
+  font-family: Manrope, sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.recommendation-value {
+  flex: 0 0 auto;
+  padding: 5px 7px;
+  border-radius: 20px;
+  font-size: 8px;
+  font-weight: 700;
+}
+.value-below-model-estimate { color: #27836a; background: #eaf7f2; }
+.value-near-model-estimate { color: #94723d; background: #fff7e8; }
+.value-above-model-estimate { color: #a4503c; background: #fff0ec; }
+.recommendation-details,
+.recommendation-range {
+  margin: 6px 0 0;
+  color: #929dab;
+  font-size: 9px;
+  line-height: 1.6;
+}
+.recommendation-prices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 7px;
+  background: #f7f8fa;
+}
+.recommendation-prices > div { display: grid; gap: 5px; }
+.recommendation-prices > div + div {
+  padding-left: 10px;
+  border-left: 1px solid #e6eaf0;
+}
+.recommendation-prices small {
+  color: #9aa4b0;
+  font-size: 7px;
+  font-weight: 700;
+  letter-spacing: .55px;
+}
+.recommendation-prices strong {
+  color: #29374d;
+  font-family: Manrope, sans-serif;
+  font-size: 13px;
+}
+.recommendation-range { margin-top: 9px; }
+
+.why-price-panel,
+.shap-summary-panel { margin-top: 15px; padding: 20px; }
+.why-price-panel[hidden] { display: none; }
+.why-price-copy {
+  margin: 10px 0 0;
+  color: #8792a2;
+  font-size: 10px;
+  line-height: 1.7;
+}
+.why-price-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, .8fr);
+  gap: 18px;
+  margin-top: 16px;
+}
+.why-price-grid h4 {
+  margin: 0;
+  color: #566479;
+  font-size: 10px;
+}
+.similar-vehicle-list { display: grid; gap: 9px; margin-top: 10px; }
+.similar-vehicle {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid #edf0f3;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+.similar-vehicle strong { color: #344258; font-size: 10px; }
+.similar-vehicle small { color: #929dab; font-size: 9px; line-height: 1.5; }
+.similar-vehicle span { color: #d97742; font-size: 9px; font-weight: 600; }
+.distribution-warning {
+  margin-top: 15px;
+  padding: 12px 14px;
+  border: 1px solid #f3d9ba;
+  border-radius: 8px;
+  color: #825a34;
+  background: #fff9f0;
+  font-size: 10px;
+  line-height: 1.6;
+}
+.distribution-warning[hidden] { display: none; }
+.distribution-warning ul { margin: 6px 0 0; padding-left: 18px; }
+.shap-summary-panel .chart-wrap { height: 330px; }
+
+.history-filters {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.5fr) repeat(2, minmax(130px, .8fr)) auto;
+  align-items: end;
+  gap: 12px;
+  margin: 18px 0 5px;
+  padding: 14px;
+  border: 1px solid #edf0f3;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+.history-filters .field-group { min-width: 0; }
+.history-filters input {
+  width: 100%;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid #e6eaf0;
+  border-radius: 6px;
+  color: #344258;
+  background: #fff;
+  font-size: 10px;
+}
+.history-filter-actions,
+.history-actions { display: flex; align-items: center; gap: 6px; }
+.history-filter-actions { padding-bottom: 1px; }
+.history-actions .button { min-width: 31px; padding: 0 8px; }
+.optional-mark {
+  margin-left: 4px;
+  color: #9aa4b0;
+  font-size: 7px;
+  letter-spacing: .5px;
+}
+.form-help-copy {
+  margin: 14px 0 0;
+  color: #8792a2;
+  font-size: 9px;
+  line-height: 1.6;
+}
+.optional-feature-fields {
+  margin: 4px 0 18px;
+  border: 1px solid #edf0f3;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+.optional-feature-fields summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  color: #536176;
+  cursor: pointer;
+  list-style: none;
+}
+.optional-feature-fields summary::-webkit-details-marker { display: none; }
+.optional-feature-fields summary::after {
+  content: "+";
+  color: #f47b3f;
+  font-size: 17px;
+  line-height: 1;
+}
+.optional-feature-fields[open] summary::after { content: "−"; }
+.optional-feature-fields summary span:first-child { display: grid; gap: 3px; }
+.optional-feature-fields summary strong { font-size: 10px; }
+.optional-feature-fields summary small { color: #929dab; font-size: 8px; }
+.optional-count {
+  margin-left: auto;
+  color: #929dab;
+  font-size: 8px;
+  white-space: nowrap;
+}
+.optional-feature-fields .form-grid { margin: 0; padding: 0 12px 12px; }
+
+.compare-form-panel,
+.compare-results { margin-bottom: 15px; padding: 20px; }
+.compare-select-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.compare-select-grid select {
+  width: 100%;
+  height: 39px;
+  padding: 0 30px 0 10px;
+  appearance: none;
+  border: 1px solid #e6eaf0;
+  border-radius: 6px;
+  color: #344258;
+  background: #fff;
+  font-size: 9px;
+}
+.compare-results[hidden] { display: none; }
+.compare-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 15px;
+}
+.compare-summary-card {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #edf0f3;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+.compare-summary-card small { color: #929dab; font-size: 8px; }
+.compare-summary-card strong {
+  overflow: hidden;
+  color: #344258;
+  font-size: 10px;
+  text-overflow: ellipsis;
+}
+.compare-table th:first-child { min-width: 155px; color: #55647a; }
+.compare-table td { min-width: 145px; }
+.compare-form-panel,
+.compare-results,
+.why-price-panel,
+.shap-summary-panel,
+.history-panel,
+.recommendation-card {
+  transition: box-shadow .18s ease, transform .18s ease;
+}
+.compare-form-panel:hover,
+.why-price-panel:hover,
+.shap-summary-panel:hover { box-shadow: 0 8px 26px rgba(27,44,67,.055); }
+.market-snapshot-note {
+  display: block;
+  margin: 4px 0 5px;
+  color: #9aa4b0;
+  font-size: 8px;
+}
+
+@media (max-width: 1120px) {
+  .recommendation-layout { grid-template-columns: minmax(250px, .8fr) minmax(0, 1.2fr); }
+  .metric-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .history-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 860px) {
+  .recommendation-layout { grid-template-columns: 1fr; }
+  .recommendation-aside { grid-template-columns: 1fr; }
+  .metric-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .why-price-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 600px) {
+  .recommendation-filter-grid,
+  .recommendation-prices,
+  .metric-cards,
+  .compare-select-grid,
+  .compare-summary,
+  .history-filters,
+  .recommendation-price-range { grid-template-columns: 1fr; }
+  .recommendation-form-panel,
+  .recommendations-results { padding: 15px; }
+  .recommendation-card-heading { flex-direction: column; }
+  .recommendation-value { align-self: flex-start; }
+  .history-filters { align-items: stretch; }
+  .history-filter-actions { padding-top: 2px; }
+  .compare-form-panel,
+  .compare-results,
+  .why-price-panel,
+  .shap-summary-panel { padding: 15px; }
+}
+
+.main-content { color: #000; }
+
+@media (max-width: 600px) {
+  .main-content { margin-left: 0; }
+}
+
+@media (max-width: 360px) {
+  .breadcrumb { min-width: 0; overflow: hidden; }
+  .breadcrumb strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live-pill { display: none; }
+}

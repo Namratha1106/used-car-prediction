@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Find a car{% endblock %}
+{% block breadcrumb %}Find a car{% endblock %}
+{% block content %}
+<div class="page-intro"><div><div class="eyebrow"><span class="eyebrow-line"></span> PRICE RANGE + PREFERENCES</div><h1>Find a car to buy</h1><p>Set any price range, filter listings by your preferences, and compare listed prices with grouped out-of-fold model estimates.</p></div><div class="intro-icon"><i class="bi bi-compass"></i></div></div>
+<div class="notice notice-info market-caveat"><i class="bi bi-info-circle"></i><div><strong>Market-data limitation:</strong> {{ market_data_note }} Recommendations below come from <b>{{ "{:,}".format(analysis.records) }}</b> unique listings. Verify listing availability, condition, ownership and price with the seller.</div></div>
+<div class="recommendation-layout">
+  <section class="panel recommendation-form-panel">
+    <div class="panel-heading"><div><div class="eyebrow">YOUR REQUIREMENTS</div><h3>Choose a price range</h3></div><span class="step-badge"><i class="bi bi-sliders"></i></span></div>
+    <form id="recommendationForm" data-recommendation-form>
+      <div class="recommendation-price-range">
+        <div class="field-group"><label for="min-price">Minimum price</label><div class="input-shell"><input id="min-price" name="min_price" type="number" min="0" step="any" placeholder="No minimum"><span class="input-suffix">₹ INR</span></div></div>
+        <div class="field-group"><label for="max-price">Maximum price</label><div class="input-shell"><input id="max-price" name="max_price" type="number" min="0" step="any" placeholder="No maximum"><span class="input-suffix">₹ INR</span></div></div>
+      </div>
+      <div class="recommendation-filter-grid">
+        {% for key, title in [('brand', 'Preferred brand'), ('model', 'Preferred model'), ('fuel', 'Fuel type'), ('transmission', 'Transmission'), ('city', 'City')] %}
+          {% if key in filter_specs %}
+          <div class="field-group"><label for="recommend-{{ key }}">{{ title }}</label>
+            {% if filter_specs[key].free_text %}
+            <input id="recommend-{{ key }}" name="{{ key }}" type="text" list="recommend-options-{{ key }}" placeholder="Any">
+            <datalist id="recommend-options-{{ key }}">{% for option in filter_specs[key].options %}<option value="{{ option }}">{% endfor %}</datalist>
+            {% else %}
+            <div class="select-shell"><select id="recommend-{{ key }}" name="{{ key }}"><option value="">Any</option>{% for option in filter_specs[key].options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}</select><i class="bi bi-chevron-down"></i></div>
+            {% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+        {% if 'year' in filter_specs %}<div class="field-group"><label for="recommend-min-year">Minimum model year</label><input id="recommend-min-year" name="min_year" type="number" min="{{ filter_specs.year.minimum }}" max="{{ filter_specs.year.maximum }}" placeholder="Any"></div>{% endif %}
+        {% if 'distance' in filter_specs %}<div class="field-group"><label for="recommend-distance">Maximum distance (km)</label><input id="recommend-distance" name="max_distance" type="number" min="0" placeholder="Any"></div>{% endif %}
+        <div class="field-group"><label for="recommend-ranking">Sort recommendations</label><div class="select-shell"><select id="recommend-ranking" name="ranking"><option value="best_value">Best price vs estimate</option><option value="newest">Newer cars</option><option value="low_mileage">Lower mileage</option></select><i class="bi bi-chevron-down"></i></div></div>
+      </div>
+      <div class="form-error" id="recommendationError" role="alert" hidden></div>
+      <div class="form-actions"><button class="button button-primary" type="submit" id="recommendButton">Show matching cars <i class="bi bi-arrow-right"></i></button><button class="button button-outline" type="reset">Clear filters</button></div>
+    </form>
+  </section>
+  <section class="panel recommendations-results" aria-live="polite">
+    <div class="recommendations-heading"><div><div class="eyebrow">MATCHES FROM YOUR DATA</div><h3 id="recommendationCount">Your shortlist</h3></div><i class="bi bi-car-front"></i></div>
+    <div class="recommendation-placeholder" id="recommendationPlaceholder"><i class="bi bi-search"></i><p>Choose a price range or leave it open to see matching cars from the available dataset.</p></div>
+    <div class="recommendation-list" id="recommendationList"></div>
+  </section>
+</div>
+{% endblock %}

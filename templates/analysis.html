@@ -4,6 +4,7 @@
 {% block content %}
 <div class="page-intro"><div><div class="eyebrow"><span class="eyebrow-line"></span> THE DATA BEHIND THE ESTIMATE</div><h1>Dataset analysis</h1><p>Explore the distribution and shape of the real-world listings used to train your models.</p></div><div class="intro-icon"><i class="bi bi-pie-chart"></i></div></div>
 <div class="dataset-source"><i class="bi bi-file-earmark-spreadsheet"></i><span>ACTIVE DATA SOURCE</span><strong>{{ source_file }}</strong><span class="source-tag"><i class="bi bi-check2-circle"></i> ANALYZED</span></div>
+<div class="notice notice-info outlier-notice"><i class="bi bi-activity"></i><div><strong>Outlier analysis (records retained):</strong> IQR fences flagged {{ outlier_analysis.target_price.flagged }} of {{ outlier_analysis.target_price.records_retained }} prices as potential outliers. Flags are for inspection only; no legitimate high- or low-priced listings were automatically removed.</div></div>
 <div class="stats-grid analysis-stats">
   <article class="stat-card"><div class="stat-top"><span>RECORDS</span><i class="bi bi-database"></i></div><strong>{{ "{:,}".format(analysis.records) }}</strong><small>Clean listings used for training</small><div class="stat-accent accent-blue"></div></article>
   <article class="stat-card"><div class="stat-top"><span>CAR FEATURES</span><i class="bi bi-sliders2"></i></div><strong>{{ analysis.feature_count }}</strong><small>Selected from actual columns</small><div class="stat-accent accent-purple"></div></article>

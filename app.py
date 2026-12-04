@@ -3,19 +3,42 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import csv
+import io
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
 import joblib
-from flask import Flask, jsonify, redirect, render_template, request, url_for
+import numpy as np
+import pandas as pd
+from flask import Flask, jsonify, redirect, render_template, request, send_file, url_for
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sklearn.compose import TransformedTargetRegressor
+from sklearn.dummy import DummyRegressor
+from sklearn.linear_model import LinearRegression
+
+from model_utils import add_engineered_features
 
 
 ROOT = Path(__file__).resolve().parent
 MODELS_DIR = ROOT / "models"
 DATABASE_PATH = ROOT / "database" / "predictions.db"
-MODEL_KEYS = ("linear_regression", "decision_tree", "random_forest")
+MODEL_KEYS = (
+    "linear_regression",
+    "decision_tree",
+    "random_forest",
+    "random_forest_log",
+    "extra_trees",
+    "extra_trees_log",
+    "median_baseline",
+)
 
 
 def connect_database() -> sqlite3.Connection:
@@ -51,26 +74,32 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
-def load_artifacts() -> tuple[dict[str, Any] | None, dict[str, Any], str | None]:
+def load_artifacts() -> tuple[
+    dict[str, Any] | None, dict[str, Any], dict[str, Any], str | None
+]:
     missing = [
         str(MODELS_DIR / f"{key}.pkl")
         for key in MODEL_KEYS
         if not (MODELS_DIR / f"{key}.pkl").is_file()
     ]
     metadata_path = MODELS_DIR / "model_metadata.pkl"
+    recommendation_path = MODELS_DIR / "recommendation_data.pkl"
     if not metadata_path.is_file():
         missing.append(str(metadata_path))
+    if not recommendation_path.is_file():
+        missing.append(str(recommendation_path))
     if missing:
-        return None, {}, (
+        return None, {}, {}, (
             "Trained model files are missing. Add your dataset CSV file(s) to the dataset folder "
             "and run `python train_model.py`."
         )
     try:
         models = {key: joblib.load(MODELS_DIR / f"{key}.pkl") for key in MODEL_KEYS}
         metadata = joblib.load(metadata_path)
+        recommendation_data = joblib.load(recommendation_path)
     except (OSError, ValueError, EOFError, KeyError) as exc:
-        return None, {}, f"Could not load the trained model artifacts: {exc}"
-    return models, metadata, None
+        return None, {}, {}, f"Could not load the trained model artifacts: {exc}"
+    return models, metadata, recommendation_data, None
 
 
 def model_label(key: str, metadata: dict[str, Any]) -> str:
@@ -79,12 +108,278 @@ def model_label(key: str, metadata: dict[str, Any]) -> str:
     return str(metadata["metrics"][key]["name"])
 
 
+def model_input_frame(
+    values: dict[str, Any], metadata: dict[str, Any]
+) -> pd.DataFrame:
+    frame = pd.DataFrame([values])
+    frame = add_engineered_features(frame, int(metadata["model_reference_year"]))
+    return frame.reindex(columns=metadata["feature_columns"])
+
+
+def required_prediction_fields(metadata: dict[str, Any]) -> list[str]:
+    specs = metadata.get("feature_specs", {})
+    fields = metadata.get("recommendation_fields", {})
+    required = (
+        fields.get("year"),
+        fields.get("brand"),
+        fields.get("model"),
+        fields.get("fuel"),
+        fields.get("distance"),
+    )
+    return list(dict.fromkeys(column for column in required if column in specs))
+
+
+def explain_prediction(
+    model: Any,
+    model_key: str,
+    row: pd.DataFrame,
+    metadata: dict[str, Any],
+    background: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    import shap
+
+    fitted = model.regressor_ if isinstance(model, TransformedTargetRegressor) else model
+    preprocessor = fitted.named_steps["preprocessor"]
+    estimator = fitted.named_steps["regressor"]
+    transformed = preprocessor.transform(row)
+    if hasattr(transformed, "toarray"):
+        transformed = transformed.toarray()
+    if isinstance(estimator, DummyRegressor):
+        contributions = np.zeros((1, len(metadata["feature_columns"])), dtype=float)
+        base_value = float(estimator.constant_[0])
+    else:
+        if isinstance(estimator, LinearRegression):
+            reference = (
+                preprocessor.transform(background)
+                if background is not None
+                else transformed
+            )
+            if hasattr(reference, "toarray"):
+                reference = reference.toarray()
+            explainer = shap.LinearExplainer(estimator, reference)
+        else:
+            explainer = shap.TreeExplainer(estimator)
+        raw_values = np.asarray(
+            explainer.shap_values(transformed, check_additivity=False)
+            if not isinstance(estimator, LinearRegression)
+            else explainer.shap_values(transformed)
+        )
+        if raw_values.ndim == 3:
+            raw_values = raw_values[..., 0]
+        transformed_names = preprocessor.get_feature_names_out().tolist()
+        contributions = np.zeros((1, len(metadata["feature_columns"])), dtype=float)
+        for column_index, column in enumerate(metadata["feature_columns"]):
+            encoded = [
+                index
+                for index, name in enumerate(transformed_names)
+                if name == f"numeric__{column}"
+                or name.startswith(f"categorical__{column}_")
+            ]
+            if encoded:
+                contributions[0, column_index] = float(raw_values[0, encoded].sum())
+        expected = np.asarray(explainer.expected_value, dtype=float).reshape(-1)
+        base_value = float(expected[0]) if len(expected) else 0.0
+    details = [
+        {
+            "feature": column.replace("_", " "),
+            "value": str(row.iloc[0].get(column, "—")),
+            "contribution": float(contributions[0, index]),
+            "direction": "increases" if contributions[0, index] >= 0 else "decreases",
+        }
+        for index, column in enumerate(metadata["feature_columns"])
+    ]
+    details.sort(key=lambda item: abs(item["contribution"]), reverse=True)
+    return {
+        "base_value": base_value,
+        "output_scale": "log-price" if model_key.endswith("_log") else "rupees",
+        "features": details,
+    }
+
+
+def find_similar_vehicles(
+    values: dict[str, Any],
+    recommendation_data: dict[str, Any],
+    metadata: dict[str, Any],
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    fields = recommendation_data["fields"]
+    raw_columns = metadata.get("raw_feature_columns", metadata["feature_columns"])
+    specs = metadata["feature_specs"]
+    results = []
+    for candidate in recommendation_data["records"]:
+        distance = 0.0
+        comparisons = 0
+        for column in raw_columns:
+            if column not in values or values[column] in (None, ""):
+                continue
+            comparisons += 1
+            spec = specs[column]
+            if spec["kind"] == "category":
+                distance += float(
+                    str(values[column]).strip().casefold()
+                    != str(candidate.get(column, "")).strip().casefold()
+                )
+            else:
+                span = max(float(spec["maximum"]) - float(spec["minimum"]), 1.0)
+                try:
+                    difference = abs(float(values[column]) - float(candidate[column])) / span
+                except (TypeError, ValueError, KeyError):
+                    difference = 1.0
+                distance += min(difference, 1.0)
+        if comparisons:
+            score = distance / comparisons
+            results.append(
+                {
+                    "brand": candidate.get(fields.get("brand", ""), ""),
+                    "model": candidate.get(fields.get("model", ""), ""),
+                    "variant": candidate.get(fields.get("variant", ""), ""),
+                    "year": candidate.get(fields.get("year", "")),
+                    "distance": candidate.get(fields.get("distance", "")),
+                    "fuel": candidate.get(fields.get("fuel", ""), ""),
+                    "city": candidate.get(fields.get("city", ""), ""),
+                    "listed_price": float(candidate["listed_price"]),
+                    "similarity": max(0.0, (1.0 - score) * 100),
+                }
+            )
+    results.sort(key=lambda item: (-item["similarity"], item["listed_price"]))
+    return results[:limit]
+
+
+def create_prediction_pdf(
+    prediction: dict[str, Any], details: dict[str, Any], explanation: dict[str, Any]
+) -> io.BytesIO:
+    output = io.BytesIO()
+    document = SimpleDocTemplate(
+        output,
+        pagesize=A4,
+        rightMargin=20 * mm,
+        leftMargin=20 * mm,
+        topMargin=18 * mm,
+        bottomMargin=18 * mm,
+        title="Drivewise Used Car Price Report",
+    )
+    styles = getSampleStyleSheet()
+    styles.add(
+        ParagraphStyle(
+            name="DrivewiseTitle",
+            parent=styles["Title"],
+            textColor=colors.HexColor("#17243a"),
+            alignment=TA_LEFT,
+            fontSize=20,
+            spaceAfter=8,
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            name="DrivewiseSection",
+            parent=styles["Heading2"],
+            textColor=colors.HexColor("#e7773d"),
+            fontSize=12,
+            spaceBefore=12,
+            spaceAfter=7,
+        )
+    )
+    story = [
+        Paragraph("DRIVEWISE", styles["DrivewiseTitle"]),
+        Paragraph("Used car valuation report", styles["Heading2"]),
+        Paragraph(f"Generated: {prediction['created_at']}", styles["BodyText"]),
+        Spacer(1, 10),
+        Paragraph("Estimated value", styles["DrivewiseSection"]),
+    ]
+    price_data = [
+        ["Predicted price", f"Rs. {prediction['predicted_price']:,.0f}"],
+        ["Lower estimate", f"Rs. {prediction['lower_estimate']:,.0f}"],
+        ["Upper estimate", f"Rs. {prediction['upper_estimate']:,.0f}"],
+        ["Model", prediction["model_name"]],
+    ]
+    table = Table(price_data, colWidths=[60 * mm, 95 * mm])
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f5f6f8")),
+                ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#25334a")),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#e5e9ef")),
+                ("PADDING", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+            ]
+        )
+    )
+    story.extend([table, Paragraph("Vehicle specifications", styles["DrivewiseSection"])])
+    specification_rows = [["Specification", "Provided value"]]
+    specification_rows.extend(
+        [[str(key).replace("_", " ").title(), str(value)] for key, value in details.items()]
+    )
+    specification_table = Table(specification_rows, colWidths=[60 * mm, 95 * mm], repeatRows=1)
+    specification_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17243a")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#e5e9ef")),
+                ("PADDING", (0, 0), (-1, -1), 7),
+            ]
+        )
+    )
+    story.extend(
+        [
+            specification_table,
+            Paragraph("Important price contributors (SHAP)", styles["DrivewiseSection"]),
+            Paragraph(
+                "Positive contributions push the model output up; negative contributions push it down. "
+                f"Attributions are on the {explanation['output_scale']} scale and are not causal.",
+                styles["BodyText"],
+            ),
+            Spacer(1, 5),
+        ]
+    )
+    attribution_rows = [["Feature", "Input", "Contribution", "Direction"]]
+    attribution_rows.extend(
+        [
+            [
+                item["feature"],
+                item["value"],
+                f"{item['contribution']:+,.4f}",
+                item["direction"],
+            ]
+            for item in explanation["features"][:8]
+        ]
+    )
+    attribution_table = Table(
+        attribution_rows, colWidths=[42 * mm, 42 * mm, 38 * mm, 33 * mm], repeatRows=1
+    )
+    attribution_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17243a")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#e5e9ef")),
+                ("PADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.extend(
+        [
+            attribution_table,
+            Spacer(1, 12),
+            Paragraph(
+                "This estimate is based on the project's available dataset and is not a formal appraisal. "
+                "Actual sale prices depend on vehicle condition, local demand and other factors.",
+                styles["Italic"],
+            ),
+        ]
+    )
+    document.build(story)
+    output.seek(0)
+    return output
+
+
 def create_app() -> Flask:
     app = Flask(__name__)
     connect_database().close()
-    models, metadata, artifact_error = load_artifacts()
+    models, metadata, recommendation_data, artifact_error = load_artifacts()
     app.config["MODELS"] = models
     app.config["METADATA"] = metadata
+    app.config["RECOMMENDATION_DATA"] = recommendation_data
     app.config["ARTIFACT_ERROR"] = artifact_error
 
     @app.context_processor
@@ -93,6 +388,37 @@ def create_app() -> Flask:
             "dataset_ready": app.config["MODELS"] is not None,
             "artifact_error": app.config["ARTIFACT_ERROR"],
         }
+
+    def filtered_history():
+        clauses = []
+        parameters: list[Any] = []
+        search = request.args.get("search", "").strip()
+        from_date = request.args.get("from_date", "").strip()
+        to_date = request.args.get("to_date", "").strip()
+        for value in (from_date, to_date):
+            if value:
+                try:
+                    date.fromisoformat(value)
+                except ValueError:
+                    return None, None, None, "Dates must use YYYY-MM-DD format."
+        if from_date:
+            clauses.append("date(created_at) >= ?")
+            parameters.append(from_date)
+        if to_date:
+            clauses.append("date(created_at) <= ?")
+            parameters.append(to_date)
+        if search:
+            clauses.append("(lower(model_name) LIKE ? OR lower(car_details) LIKE ?)")
+            pattern = f"%{search.casefold()}%"
+            parameters.extend([pattern, pattern])
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = (
+            "SELECT id, created_at, model_name, predicted_price, car_details "
+            f"FROM predictions{where} ORDER BY id DESC"
+        )
+        with database_connection() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return rows, search, (from_date, to_date), None
 
     @app.get("/")
     def home():
@@ -115,8 +441,288 @@ def create_app() -> Flask:
         return render_template(
             "predict.html",
             feature_specs=metadata["feature_specs"],
+            required_feature_keys=required_prediction_fields(metadata),
             model_metrics=metadata["metrics"],
             best_model=metadata["best_model"],
+            metadata_shap=metadata["shap"],
+        )
+
+    @app.get("/recommendations")
+    def recommendations_page():
+        if app.config["MODELS"] is None:
+            return redirect(url_for("home"))
+        fields = metadata["recommendation_fields"]
+        specs = metadata["feature_specs"]
+        filter_specs = {
+            key: specs[column]
+            for key, column in fields.items()
+            if key in ("brand", "model", "fuel", "transmission", "city", "year", "distance")
+            and column in specs
+        }
+        return render_template(
+            "recommendations.html",
+            filter_specs=filter_specs,
+            fields=fields,
+            analysis=metadata["analysis"],
+            market_data_note=metadata["market_data_note"],
+            interval_error=metadata["interval_error_90"],
+        )
+
+    @app.get("/compare")
+    def compare_page():
+        if app.config["MODELS"] is None:
+            return redirect(url_for("home"))
+        fields = metadata["recommendation_fields"]
+        options = []
+        for item in recommendation_data["records"]:
+            brand = item.get(fields.get("brand", ""), "")
+            model = item.get(fields.get("model", ""), "")
+            variant = item.get(fields.get("variant", ""), "")
+            year = item.get(fields.get("year", ""), "")
+            options.append(
+                {
+                    "id": item["record_id"],
+                    "label": " · ".join(
+                        str(value) for value in (brand, variant or model, year) if value
+                    ),
+                }
+            )
+        return render_template("compare.html", cars=options)
+
+    @app.post("/api/compare")
+    def compare_api():
+        if app.config["MODELS"] is None:
+            return jsonify({"error": app.config["ARTIFACT_ERROR"]}), 503
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or not isinstance(payload.get("record_ids"), list):
+            return jsonify({"error": "Select two or three dataset vehicles to compare."}), 400
+        record_ids = payload["record_ids"]
+        if not 2 <= len(record_ids) <= 3:
+            return jsonify({"error": "Compare exactly two or three cars."}), 400
+        try:
+            record_ids = [int(value) for value in record_ids]
+        except (TypeError, ValueError):
+            return jsonify({"error": "Choose valid vehicle records."}), 400
+        if len(set(record_ids)) != len(record_ids):
+            return jsonify({"error": "Choose a different listing for each comparison slot."}), 400
+        records_by_id = {
+            int(item["record_id"]): item
+            for item in recommendation_data["records"]
+        }
+        if any(record_id not in records_by_id for record_id in record_ids):
+            return jsonify({"error": "One or more selected listings are unavailable."}), 400
+        fields = metadata["recommendation_fields"]
+        interval_error = float(metadata["interval_error_90"])
+        model_key = metadata["best_model"]
+        cars = []
+        for record_id in record_ids:
+            record = records_by_id[record_id]
+            row = pd.DataFrame(
+                [{column: record.get(column) for column in metadata["feature_columns"]}],
+                columns=metadata["feature_columns"],
+            )
+            price = max(0.0, float(app.config["MODELS"][model_key].predict(row)[0]))
+            cars.append(
+                {
+                    "record_id": record_id,
+                    "brand": record.get(fields.get("brand", ""), ""),
+                    "model": record.get(fields.get("model", ""), ""),
+                    "variant": record.get(fields.get("variant", ""), ""),
+                    "year": record.get(fields.get("year", "")),
+                    "distance": record.get(fields.get("distance", "")),
+                    "fuel": record.get(fields.get("fuel", ""), ""),
+                    "transmission": record.get(fields.get("transmission", "")),
+                    "city": record.get(fields.get("city", ""), ""),
+                    "listed_price": float(record["listed_price"]),
+                    "predicted_price": price,
+                    "lower_estimate": max(0.0, price - interval_error),
+                    "upper_estimate": price + interval_error,
+                }
+            )
+        lowest = min(cars, key=lambda car: car["predicted_price"])
+        newest = max(cars, key=lambda car: float(car["year"] or 0))
+        lowest_mileage = min(
+            cars,
+            key=lambda car: float(car["distance"])
+            if car["distance"] is not None
+            else float("inf"),
+        )
+        return jsonify(
+            {
+                "cars": cars,
+                "summary": {
+                    "lowest_estimate": f"{lowest['brand']} {lowest['model']}",
+                    "newest": f"{newest['brand']} {newest['model']} ({newest['year']})",
+                    "lowest_mileage": f"{lowest_mileage['brand']} {lowest_mileage['model']}",
+                },
+                "model_name": model_label(model_key, metadata),
+            }
+        )
+
+    @app.post("/api/recommendations")
+    def recommend_api():
+        if app.config["MODELS"] is None:
+            return jsonify({"error": app.config["ARTIFACT_ERROR"]}), 503
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Send recommendation preferences as a JSON object."}), 400
+        minimum_price = None
+        maximum_price = payload.get("max_price")
+        if maximum_price in (None, "") and payload.get("budget") not in (None, ""):
+            maximum_price = payload["budget"]
+        for key, raw_value in (
+            ("min_price", payload.get("min_price")),
+            ("max_price", maximum_price),
+        ):
+            if raw_value in (None, ""):
+                continue
+            try:
+                amount = float(raw_value)
+            except (TypeError, ValueError):
+                return jsonify({"error": f"{key.replace('_', ' ').title()} must be a valid amount."}), 400
+            if not math.isfinite(amount) or amount < 0 or (
+                key == "max_price" and amount == 0
+            ):
+                requirement = (
+                    "positive"
+                    if key == "max_price"
+                    else "non-negative"
+                )
+                return jsonify({"error": f"{key.replace('_', ' ').title()} must be a {requirement} finite amount."}), 400
+            if key == "min_price":
+                minimum_price = amount
+            else:
+                maximum_price = amount
+        if (
+            minimum_price is not None
+            and maximum_price is not None
+            and minimum_price > maximum_price
+        ):
+            return jsonify({"error": "Minimum price cannot be greater than maximum price."}), 400
+
+        recommendation_data = app.config["RECOMMENDATION_DATA"]
+        fields = recommendation_data["fields"]
+        specs = metadata["feature_specs"]
+        filters: dict[str, str] = {}
+        for filter_key in ("brand", "model", "fuel", "transmission", "city"):
+            raw_value = payload.get(filter_key, "")
+            value = str(raw_value).strip() if raw_value is not None else ""
+            if not value:
+                continue
+            column = fields.get(filter_key)
+            if not column:
+                return jsonify({"error": f"{filter_key.title()} is not available in this dataset."}), 400
+            options = specs.get(column, {}).get("options", [])
+            if options and value.casefold() not in {option.casefold() for option in options}:
+                return jsonify({"error": f"Select a listed {filter_key} option."}), 400
+            filters[filter_key] = value.casefold()
+
+        numeric_filters: dict[str, float] = {}
+        for key in ("min_year", "max_distance"):
+            raw_value = payload.get(key)
+            if raw_value in (None, ""):
+                continue
+            try:
+                number = float(raw_value)
+            except (TypeError, ValueError):
+                return jsonify({"error": f"{key.replace('_', ' ').title()} must be a valid number."}), 400
+            if not math.isfinite(number) or number < 0:
+                return jsonify({"error": f"{key.replace('_', ' ').title()} must be non-negative."}), 400
+            numeric_filters[key] = number
+
+        interval_error = float(metadata["interval_error_90"])
+        ranking = payload.get("ranking", "best_value")
+        if ranking not in ("best_value", "newest", "low_mileage"):
+            return jsonify({"error": "Choose a valid recommendation ranking."}), 400
+        fields_map = fields
+        matches = []
+        for row in recommendation_data["records"]:
+            listed_price = float(row["listed_price"])
+            if minimum_price is not None and listed_price < minimum_price:
+                continue
+            if maximum_price is not None and listed_price > maximum_price:
+                continue
+            if any(
+                str(row.get(fields_map[key], "")).strip().casefold() != value
+                for key, value in filters.items()
+            ):
+                continue
+            year_column = fields_map.get("year")
+            if "min_year" in numeric_filters and year_column:
+                try:
+                    if float(row.get(year_column) or 0) < numeric_filters["min_year"]:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            distance_column = fields_map.get("distance")
+            if "max_distance" in numeric_filters and distance_column:
+                try:
+                    if float(row.get(distance_column) or 0) > numeric_filters["max_distance"]:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            estimated_price = max(0.0, float(row["estimated_price"]))
+            lower_estimate = max(0.0, estimated_price - interval_error)
+            upper_estimate = estimated_price + interval_error
+            price_vs_estimate_percent = (
+                (estimated_price - listed_price) / estimated_price * 100
+                if estimated_price > 0
+                else 0.0
+            )
+            if price_vs_estimate_percent >= 10:
+                value_label = "Below model estimate"
+            elif price_vs_estimate_percent <= -10:
+                value_label = "Above model estimate"
+            else:
+                value_label = "Near model estimate"
+            matches.append(
+                {
+                    "brand": row.get(fields_map.get("brand", ""), ""),
+                    "model": row.get(fields_map.get("model", ""), ""),
+                    "variant": row.get(fields_map.get("variant", ""), ""),
+                    "fuel": row.get(fields_map.get("fuel", ""), ""),
+                    "transmission": row.get(fields_map.get("transmission", ""), ""),
+                    "city": row.get(fields_map.get("city", ""), ""),
+                    "year": row.get(year_column) if year_column else None,
+                    "distance": row.get(distance_column) if distance_column else None,
+                    "listed_price": listed_price,
+                    "estimated_price": estimated_price,
+                    "lower_estimate": lower_estimate,
+                    "upper_estimate": upper_estimate,
+                    "price_vs_estimate_percent": price_vs_estimate_percent,
+                    "value_label": value_label,
+                }
+            )
+        if ranking == "newest":
+            matches.sort(
+                key=lambda row: (
+                    -(float(row["year"]) if row["year"] is not None else 0),
+                    -row["price_vs_estimate_percent"],
+                    row["distance"] if isinstance(row["distance"], (int, float)) else float("inf"),
+                )
+            )
+        elif ranking == "low_mileage":
+            matches.sort(
+                key=lambda row: (
+                    row["distance"] if isinstance(row["distance"], (int, float)) else float("inf"),
+                    -row["price_vs_estimate_percent"],
+                    -(float(row["year"]) if row["year"] is not None else 0),
+                )
+            )
+        else:
+            matches.sort(
+                key=lambda row: (
+                    -row["price_vs_estimate_percent"],
+                    -(float(row["year"]) if row["year"] is not None else 0),
+                    row["distance"] if isinstance(row["distance"], (int, float)) else float("inf"),
+                )
+            )
+        return jsonify(
+            {
+                "count": len(matches),
+                "recommendations": matches[:12],
+                "market_data_note": metadata["market_data_note"],
+            }
         )
 
     @app.post("/api/predict")
@@ -132,21 +738,29 @@ def create_app() -> Flask:
         elif requested_model in MODEL_KEYS:
             selected_model = requested_model
         else:
-            return jsonify({"error": "Select one of the three trained models or the best model."}), 400
+            return jsonify({"error": "Select a trained model or the best model."}), 400
 
         submitted = payload.get("features")
         if not isinstance(submitted, dict):
             return jsonify({"error": "Car features are missing."}), 400
         specs = metadata["feature_specs"]
-        missing_fields = [key for key in specs if key not in submitted]
+        required_fields = required_prediction_fields(metadata)
+        missing_fields = [
+            key
+            for key in required_fields
+            if key not in submitted or submitted[key] in (None, "")
+        ]
         if missing_fields:
             return jsonify(
-                {"error": f"Complete all car details before predicting: {', '.join(missing_fields)}."}
+                {"error": f"Complete the required car details before predicting: {', '.join(missing_fields)}."}
             ), 400
 
         values: dict[str, Any] = {}
         for key, spec in specs.items():
-            value = submitted[key]
+            value = submitted.get(key)
+            if value in (None, ""):
+                values[key] = None
+                continue
             if spec["kind"] == "number":
                 try:
                     number = float(value)
@@ -164,19 +778,62 @@ def create_app() -> Flask:
                 values[key] = text
 
         try:
-            import pandas as pd
-
-            row = pd.DataFrame([values], columns=metadata["feature_columns"])
+            row = model_input_frame(values, metadata)
             amount = float(app.config["MODELS"][selected_model].predict(row)[0])
         except (ValueError, TypeError, KeyError) as exc:
             return jsonify({"error": f"The prediction could not be calculated: {exc}"}), 422
         if not math.isfinite(amount):
             return jsonify({"error": "The selected model returned an invalid price."}), 422
 
+        unfamiliar = []
+        distribution_flags = []
+        for key, spec in specs.items():
+            if values[key] is None:
+                continue
+            if spec["kind"] == "category":
+                known_options = {option.casefold() for option in spec["options"]}
+                if str(values[key]).casefold() not in known_options:
+                    unfamiliar.append(spec["label"])
+                    distribution_flags.append(
+                        {
+                            "feature": spec["label"],
+                            "value": str(values[key]),
+                            "reason": "Category was not present in the training data.",
+                        }
+                    )
+            elif values[key] < spec["minimum"] or values[key] > spec["maximum"]:
+                unfamiliar.append(spec["label"])
+                distribution_flags.append(
+                    {
+                        "feature": spec["label"],
+                        "value": values[key],
+                        "reason": (
+                            f"Outside training range "
+                            f"{spec['minimum']:,.0f}–{spec['maximum']:,.0f}."
+                        ),
+                    }
+                )
+        try:
+            explanation = explain_prediction(
+                app.config["MODELS"][selected_model],
+                selected_model,
+                row,
+                metadata,
+                pd.DataFrame(
+                    recommendation_data["records"][:100]
+                ).reindex(columns=metadata["feature_columns"]),
+            )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            app.logger.exception("SHAP explanation failed for prediction")
+            return jsonify({"error": f"The prediction was generated, but its explanation failed: {exc}"}), 500
+        similar_vehicles = find_similar_vehicles(
+            values, recommendation_data, metadata
+        )
+        interval_error = float(metadata["interval_error_90"])
         model_name = model_label(selected_model, metadata)
         created_at = datetime.now().astimezone().isoformat(timespec="seconds")
         with database_connection() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 INSERT INTO predictions (created_at, model_key, model_name, predicted_price, car_details)
                 VALUES (?, ?, ?, ?, ?)
@@ -189,14 +846,90 @@ def create_app() -> Flask:
                     json.dumps(values, ensure_ascii=False),
                 ),
             )
+            prediction_id = int(cursor.lastrowid)
         return jsonify(
             {
                 "predicted_price": amount,
                 "formatted_price": f"₹{amount:,.0f}",
                 "model_key": selected_model,
                 "model_name": model_name,
+                "lower_estimate": max(0.0, amount - interval_error),
+                "upper_estimate": amount + interval_error,
+                "confidence_note": (
+                    "Some details are outside the training data; treat this estimate cautiously."
+                    if unfamiliar
+                    else "Typical 90% error range calibrated from grouped cross-validation."
+                ),
+                "unfamiliar_features": unfamiliar,
+                "distribution_flags": distribution_flags,
+                "explanation": explanation,
+                "similar_vehicles": similar_vehicles,
+                "prediction_id": prediction_id,
+                "report_url": url_for(
+                    "prediction_report", prediction_id=prediction_id
+                ),
                 "created_at": created_at,
             }
+        )
+
+    @app.get("/api/history/<int:prediction_id>/report.pdf")
+    def prediction_report(prediction_id: int):
+        with database_connection() as connection:
+            prediction = connection.execute(
+                "SELECT id, created_at, model_key, model_name, predicted_price, car_details "
+                "FROM predictions WHERE id = ?",
+                (prediction_id,),
+            ).fetchone()
+        if prediction is None:
+            return jsonify({"error": "Prediction history record not found."}), 404
+        try:
+            details = json.loads(prediction["car_details"])
+        except json.JSONDecodeError as exc:
+            return jsonify({"error": f"Saved vehicle details are invalid: {exc}"}), 422
+        required = set(metadata["raw_feature_columns"])
+        missing = required.difference(details)
+        if missing:
+            return jsonify(
+                {
+                    "error": (
+                        "This older history record lacks fields required for a report: "
+                        + ", ".join(sorted(missing))
+                    )
+                }
+            ), 409
+        model_key = (
+            prediction["model_key"]
+            if prediction["model_key"] in app.config["MODELS"]
+            else metadata["best_model"]
+        )
+        try:
+            row = model_input_frame(details, metadata)
+            explanation = explain_prediction(
+                app.config["MODELS"][model_key],
+                model_key,
+                row,
+                metadata,
+                pd.DataFrame(
+                    recommendation_data["records"][:100]
+                ).reindex(columns=metadata["feature_columns"]),
+            )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            app.logger.exception("PDF prediction report generation failed")
+            return jsonify({"error": f"Could not generate the report: {exc}"}), 422
+        interval_error = float(metadata["interval_error_90"])
+        report_data = {
+            "created_at": prediction["created_at"],
+            "predicted_price": float(prediction["predicted_price"]),
+            "lower_estimate": max(0.0, float(prediction["predicted_price"]) - interval_error),
+            "upper_estimate": float(prediction["predicted_price"]) + interval_error,
+            "model_name": prediction["model_name"],
+        }
+        pdf = create_prediction_pdf(report_data, details, explanation)
+        return send_file(
+            pdf,
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=f"drivewise-prediction-{prediction_id}.pdf",
         )
 
     @app.get("/performance")
@@ -209,7 +942,16 @@ def create_app() -> Flask:
             best_model=metadata["best_model"],
             best_model_name=model_label("best", metadata),
             actual_vs_predicted=metadata["actual_vs_predicted"],
+            residuals=metadata["residuals"],
             feature_importance=metadata["feature_importance"],
+            feature_importance_by_model=metadata["feature_importance_by_model"],
+            learning_curve=metadata["learning_curve"],
+            test_records=metadata["test_records"],
+            cv_folds=metadata["cv_folds"],
+            group_column=metadata["group_column"],
+            test_coverage_90=metadata["metrics"][metadata["best_model"]].get(
+                "test_coverage_90", 0
+            ),
         )
 
     @app.get("/analysis")
@@ -219,17 +961,16 @@ def create_app() -> Flask:
         return render_template(
             "analysis.html",
             analysis=metadata["analysis"],
+            outlier_analysis=metadata["outlier_analysis"],
             source_file=metadata["source_file"],
             feature_specs=metadata["feature_specs"],
         )
 
     @app.get("/history")
     def history_page():
-        with database_connection() as connection:
-            rows = connection.execute(
-                "SELECT id, created_at, model_name, predicted_price, car_details "
-                "FROM predictions ORDER BY id DESC"
-            ).fetchall()
+        rows, search, date_range, error = filtered_history()
+        if error:
+            return error, 400
         history = []
         for row in rows:
             item = dict(row)
@@ -238,7 +979,51 @@ def create_app() -> Flask:
             except json.JSONDecodeError:
                 item["car_details"] = {}
             history.append(item)
-        return render_template("history.html", predictions=history)
+        return render_template(
+            "history.html",
+            predictions=history,
+            search=search,
+            from_date=date_range[0],
+            to_date=date_range[1],
+            total_predictions=len(history),
+        )
+
+    @app.get("/api/history/export.csv")
+    def export_history_csv():
+        rows, search, date_range, error = filtered_history()
+        if error:
+            return jsonify({"error": error}), 400
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(
+            ["ID", "Created at", "Model", "Predicted price (INR)", "Car details"]
+        )
+        writer.writerows(
+            [
+                row["id"],
+                row["created_at"],
+                row["model_name"],
+                row["predicted_price"],
+                row["car_details"],
+            ]
+            for row in rows
+        )
+        response = app.response_class(
+            output.getvalue(),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=prediction-history.csv"},
+        )
+        return response
+
+    @app.delete("/api/history/<int:prediction_id>")
+    def delete_history_record(prediction_id: int):
+        with database_connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM predictions WHERE id = ?", (prediction_id,)
+            )
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Prediction history record not found."}), 404
+        return jsonify({"message": "Prediction history record deleted."})
 
     @app.delete("/api/history")
     def clear_history_api():

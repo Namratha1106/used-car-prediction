@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Compare cars{% endblock %}
+{% block breadcrumb %}Compare cars{% endblock %}
+{% block content %}
+<div class="page-intro"><div><div class="eyebrow"><span class="eyebrow-line"></span> SIDE-BY-SIDE VALUE CHECK</div><h1>Compare cars</h1><p>Choose two or three actual listings from the available dataset. Price estimates use the selected grouped-CV model.</p></div><div class="intro-icon"><i class="bi bi-columns-gap"></i></div></div>
+<div class="notice notice-info market-caveat"><i class="bi bi-info-circle"></i><div>Comparisons use the available CSV snapshot, not live marketplace listings. Vehicle condition and availability are not included unless present in the dataset.</div></div>
+<section class="panel compare-form-panel">
+  <form id="compareForm" data-compare-form>
+    <div class="compare-select-grid">
+      {% for slot in range(1, 4) %}
+      <div class="field-group">
+        <label for="compare-car-{{ slot }}">Car {{ slot }}{% if slot == 1 %} <span class="required-mark">*</span>{% else %} <span class="optional-mark">OPTIONAL</span>{% endif %}</label>
+        <div class="select-shell">
+          <select id="compare-car-{{ slot }}" name="record_id" {% if slot == 1 %}required{% endif %}>
+            <option value="">{% if slot == 1 %}Select a car{% else %}Add another car{% endif %}</option>
+            {% for car in cars %}<option value="{{ car.id }}">{{ car.label }}</option>{% endfor %}
+          </select><i class="bi bi-chevron-down"></i>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="form-error" id="compareError" role="alert" hidden></div>
+    <div class="form-actions"><button class="button button-primary" type="submit" id="compareButton">Compare selected cars <i class="bi bi-arrow-right"></i></button></div>
+  </form>
+</section>
+<section class="panel compare-results" id="compareResults" hidden aria-live="polite">
+  <div class="panel-heading"><div><div class="eyebrow">COMPARISON</div><h3 id="compareModel"></h3></div><span class="chart-note">Estimates, not offers</span></div>
+  <div class="compare-summary" id="compareSummary"></div>
+  <div class="chart-wrap chart-wrap-tall"><canvas data-chart-id="compare-price-chart"></canvas></div>
+  <div class="table-scroll"><table class="history-table compare-table"><thead id="compareHead"></thead><tbody id="compareBody"></tbody></table></div>
+</section>
+<script type="application/json" id="compare-chart-data">{}</script>
+{% endblock %}
