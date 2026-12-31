@@ -22,6 +22,71 @@
   };
 
   const money = (value) => `₹${Number(value).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  const configureBrandModelOptions = (form, configurationId) => {
+    if (!form) return;
+    const configuration = readJson(configurationId);
+    if (!configuration) return;
+    const brandField = [...form.elements].find(
+      (field) => field.name === configuration.brand_field,
+    );
+    const modelField = [...form.elements].find(
+      (field) => field.name === configuration.model_field,
+    );
+    if (!brandField || !modelField) return;
+
+    const modelList = modelField.list;
+    const allModels = modelField.tagName === "SELECT"
+      ? [...modelField.options]
+          .filter((option) => option.value)
+          .map((option) => option.value)
+      : [...(modelList?.options || [])].map((option) => option.value);
+    const setModelOptions = (models) => {
+      if (modelField.tagName === "SELECT") {
+        [...modelField.options]
+          .filter((option) => option.value)
+          .forEach((option) => option.remove());
+        models.forEach((model) => {
+          const option = document.createElement("option");
+          option.value = model;
+          option.textContent = model;
+          modelField.append(option);
+        });
+      } else if (modelList) {
+        modelList.replaceChildren(
+          ...models.map((model) => {
+            const option = document.createElement("option");
+            option.value = model;
+            return option;
+          }),
+        );
+      }
+      if (
+        modelField.value &&
+        !models.some(
+          (model) =>
+            model.toLocaleLowerCase() ===
+            modelField.value.trim().toLocaleLowerCase(),
+        )
+      ) {
+        modelField.value = "";
+      }
+    };
+    const updateModelsForBrand = () => {
+      const brand = brandField.value.trim().toLocaleLowerCase();
+      const models = brand
+        ? configuration.models_by_brand[brand] || []
+        : allModels;
+      setModelOptions(models);
+    };
+    brandField.addEventListener("change", updateModelsForBrand);
+    brandField.addEventListener("input", updateModelsForBrand);
+    form.addEventListener("reset", () => {
+      window.setTimeout(() => {
+        modelField.value = "";
+        brandField.dispatchEvent(new Event("change"));
+      }, 0);
+    });
+  };
   const commonOptions = {
     responsive: true,
     maintainAspectRatio: false,
@@ -363,9 +428,17 @@
   });
 
   const form = document.querySelector("[data-prediction-form]");
+  configureBrandModelOptions(form, "prediction-brand-model-options");
   const errorBox = document.getElementById("predictionError");
   const resultCard = document.getElementById("predictionResult");
   const predictButton = document.getElementById("predictButton");
+  const predictionFormula = document.getElementById("predictionFormula");
+  const predictionCalculationValues = document.getElementById("predictionCalculationValues");
+  const predictionCalculationDetails = document.getElementById("predictionCalculationDetails");
+  const predictionCalculationDetailsSummary = document.getElementById("predictionCalculationDetailsSummary");
+  const predictionCalculationDetailsBody = document.getElementById("predictionCalculationDetailsBody");
+  const predictionCalculationNote = document.getElementById("predictionCalculationNote");
+  const savedStatus = document.getElementById("predictionSavedStatus");
   const whyPricePanel = document.getElementById("whyPricePanel");
   const distributionWarning = document.getElementById("distributionWarning");
   const similarVehicles = document.getElementById("similarVehicles");
@@ -378,10 +451,24 @@
     resultCard?.classList.remove("has-result");
     resultCard?.querySelector(".result-placeholder")?.removeAttribute("hidden");
     resultCard?.querySelector(".result-success")?.setAttribute("hidden", "");
+    if (savedStatus) savedStatus.hidden = true;
     const predictionRange = document.getElementById("predictionRange");
     const predictionConfidence = document.getElementById("predictionConfidence");
     if (predictionRange) predictionRange.textContent = "—";
     if (predictionConfidence) predictionConfidence.textContent = "Estimate based on the training data. Actual market prices may vary.";
+    if (predictionFormula) predictionFormula.textContent = "";
+    if (predictionCalculationValues) predictionCalculationValues.replaceChildren();
+    if (predictionCalculationDetails) {
+      predictionCalculationDetails.hidden = true;
+      predictionCalculationDetails.open = false;
+    }
+    if (predictionCalculationDetailsSummary) {
+      predictionCalculationDetailsSummary.textContent = "";
+    }
+    if (predictionCalculationDetailsBody) {
+      predictionCalculationDetailsBody.replaceChildren();
+    }
+    if (predictionCalculationNote) predictionCalculationNote.textContent = "";
     if (whyPricePanel) whyPricePanel.hidden = true;
     if (distributionWarning) {
       distributionWarning.hidden = true;
@@ -418,6 +505,7 @@
       document.getElementById("predictionRange").textContent =
         `${money(result.lower_estimate)} – ${money(result.upper_estimate)}`;
       document.getElementById("predictionConfidence").textContent = result.confidence_note;
+      if (savedStatus) savedStatus.hidden = false;
       if (reportLink) {
         reportLink.href = result.report_url;
         reportLink.hidden = false;
@@ -425,6 +513,146 @@
       const explanation = result.explanation;
       document.getElementById("shapScaleNote").textContent =
         `Contribution scale: ${explanation.output_scale}; positive pushes up, negative pushes down`;
+      const calculation = result.calculation;
+      const isLogPrice = calculation.is_log_price;
+      const preciseMoney = (value) =>
+        `${value < 0 ? "-" : ""}₹${Math.abs(value).toLocaleString("en-IN", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+      const modelOutputText = (value) =>
+        isLogPrice ? Number(value).toFixed(6) : preciseMoney(Number(value));
+      const signedModelOutputText = (value) =>
+        `${value > 0 ? "+" : ""}${modelOutputText(value)}`;
+      predictionCalculationValues.replaceChildren();
+      predictionCalculationDetails.hidden = true;
+      predictionCalculationDetails.open = false;
+      predictionCalculationDetailsBody.replaceChildren();
+      const addCalculationValue = (label, value) => {
+        const item = document.createElement("div");
+        item.className = "prediction-calculation-value";
+        const itemLabel = document.createElement("span");
+        itemLabel.textContent = label;
+        const itemValue = document.createElement("strong");
+        itemValue.textContent = value;
+        item.append(itemLabel, itemValue);
+        predictionCalculationValues.append(item);
+      };
+      const showCalculationDetails = (summary, content) => {
+        predictionCalculationDetailsSummary.textContent = summary;
+        predictionCalculationDetailsBody.append(content);
+        predictionCalculationDetails.hidden = false;
+      };
+      const renderTable = (headers, rows) => {
+        const wrapper = document.createElement("div");
+        wrapper.className = "calculation-table-scroll";
+        const table = document.createElement("table");
+        table.className = "calculation-terms-table";
+        const head = document.createElement("thead");
+        const headerRow = document.createElement("tr");
+        headers.forEach((text) => {
+          const cell = document.createElement("th");
+          cell.textContent = text;
+          headerRow.append(cell);
+        });
+        head.append(headerRow);
+        const body = document.createElement("tbody");
+        rows.forEach((row) => {
+          const tableRow = document.createElement("tr");
+          row.forEach((text) => {
+            const cell = document.createElement("td");
+            cell.textContent = text;
+            tableRow.append(cell);
+          });
+          body.append(tableRow);
+        });
+        table.append(head, body);
+        wrapper.append(table);
+        return wrapper;
+      };
+
+      if (calculation.kind === "linear_regression") {
+        const sumOfTerms = calculation.terms.reduce(
+          (sum, term) => sum + Number(term.contribution),
+          0,
+        );
+        predictionFormula.textContent =
+          `Linear regression: output = intercept + sum(coefficient x transformed input)` +
+          (isLogPrice ? "; resale value = exp(output)" : "; resale value = output");
+        addCalculationValue("Intercept", modelOutputText(calculation.intercept));
+        addCalculationValue("Sum of coefficient x input terms", signedModelOutputText(sumOfTerms));
+        addCalculationValue(
+          isLogPrice ? "Resale value after exp()" : "Predicted resale value",
+          money(result.predicted_price),
+        );
+        const headers = ["Transformed feature", "Input", "Coefficient", "Contribution"];
+        const rows = calculation.terms.map((term) => [
+          term.feature.replace(/^(numeric|categorical)__/, ""),
+          Number(term.input).toFixed(5),
+          Number(term.coefficient).toFixed(5),
+          signedModelOutputText(Number(term.contribution)),
+        ]);
+        showCalculationDetails(
+          `Show ${calculation.terms.length} coefficient calculations`,
+          renderTable(headers, rows),
+        );
+        predictionCalculationNote.textContent =
+          "The model standardizes numeric inputs and one-hot encodes categories before applying these learned coefficients.";
+      } else if (calculation.kind === "decision_tree") {
+        predictionFormula.textContent =
+          `Decision tree: output = average training price stored at the reached leaf` +
+          (isLogPrice ? "; resale value = exp(output)" : "; resale value = output");
+        addCalculationValue("Split decisions followed", calculation.split_count.toLocaleString("en-IN"));
+        addCalculationValue("Reached leaf", calculation.leaf_id.toLocaleString("en-IN"));
+        addCalculationValue("Leaf value", modelOutputText(calculation.leaf_value));
+        addCalculationValue(
+          isLogPrice ? "Resale value after exp()" : "Predicted resale value",
+          money(result.predicted_price),
+        );
+        predictionCalculationNote.textContent =
+          "The tree applies its learned yes/no rules to the car details and returns the value stored at the final leaf.";
+      } else if (["random_forest", "extra_trees"].includes(calculation.kind)) {
+        const isRandomForest = calculation.kind === "random_forest";
+        const modelType = isRandomForest ? "Random Forest" : "Extra Trees";
+        const averageFormula =
+          `${modelType}: y-hat = (T1(x) + ... + T${calculation.tree_count}(x)) / ${calculation.tree_count}`;
+        predictionFormula.textContent = isLogPrice
+          ? `${averageFormula}; resale price = exp(y-hat)`
+          : `${averageFormula}; resale price = y-hat`;
+        addCalculationValue("Number of trees averaged", calculation.tree_count.toLocaleString("en-IN"));
+        addCalculationValue("Average tree output", modelOutputText(calculation.model_output));
+        if (isLogPrice) {
+          addCalculationValue("Resale value after exp()", money(result.predicted_price));
+        } else {
+          addCalculationValue("Predicted resale value", money(result.predicted_price));
+        }
+        const treeOutputs = document.createElement("ol");
+        treeOutputs.className = "prediction-tree-output-list";
+        calculation.tree_predictions.forEach((value, index) => {
+          const item = document.createElement("li");
+          item.textContent = `Tree ${index + 1}: ${modelOutputText(value)}`;
+          treeOutputs.append(item);
+        });
+        showCalculationDetails(
+          `Show outputs from all ${calculation.tree_count} trees`,
+          treeOutputs,
+        );
+        const ensembleDescription = isRandomForest
+          ? "Random Forest averages trees trained on bootstrap samples of the data."
+          : "Extra Trees averages trees whose split thresholds are randomized for additional tree diversity.";
+        predictionCalculationNote.textContent = isLogPrice
+          ? `${ensembleDescription} This log-price version averages natural-log outputs, then exp() converts the average back to rupees.`
+          : ensembleDescription;
+      } else if (calculation.kind === "median_baseline") {
+        predictionFormula.textContent =
+          "Median baseline: predicted resale value = median resale price in the training data";
+        addCalculationValue("Training-data median", money(calculation.baseline));
+        addCalculationValue("Predicted resale value", money(result.predicted_price));
+        predictionCalculationNote.textContent =
+          "This reference model returns the same training-data median for every car; it does not adjust the value based on the entered details.";
+      } else {
+        throw new Error("The selected model's calculation details are unavailable.");
+      }
       const waterfall = document.querySelector('[data-chart-id="shap-waterfall"]');
       if (waterfall && Chart.getChart(waterfall)) Chart.getChart(waterfall).destroy();
       if (waterfall && explanation.features.length) {
@@ -503,22 +731,36 @@
   const recommendationPlaceholder = document.getElementById("recommendationPlaceholder");
   const recommendationCount = document.getElementById("recommendationCount");
   const recommendationButton = document.getElementById("recommendButton");
+  const noMatchExplanation = document.getElementById("noMatchExplanation");
+  const noMatchExplanationText = document.getElementById("noMatchExplanationText");
+  const requestedRequirements = document.getElementById("requestedRequirements");
+  const requestedRequirementsList = document.getElementById("requestedRequirementsList");
+  configureBrandModelOptions(recommendationForm, "brand-model-options");
   recommendationForm?.addEventListener("reset", () => {
     if (recommendationError) {
       recommendationError.hidden = true;
       recommendationError.textContent = "";
     }
     if (recommendationList) recommendationList.replaceChildren();
+    if (requestedRequirements) requestedRequirements.hidden = true;
+    if (requestedRequirementsList) requestedRequirementsList.replaceChildren();
+    if (noMatchExplanation) noMatchExplanation.hidden = true;
+    if (noMatchExplanationText) noMatchExplanationText.textContent = "";
     if (recommendationPlaceholder) recommendationPlaceholder.hidden = false;
     if (recommendationCount) {
       recommendationCount.textContent = "Your shortlist";
       recommendationCount.removeAttribute("title");
+    }
+    if (recommendationPlaceholder?.querySelector("p")) {
+      recommendationPlaceholder.querySelector("p").textContent =
+        "Choose a price range or leave it open to see matching cars from the available dataset.";
     }
   });
   recommendationForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!recommendationForm.reportValidity()) return;
     if (recommendationError) recommendationError.hidden = true;
+    if (noMatchExplanation) noMatchExplanation.hidden = true;
     recommendationButton.disabled = true;
     recommendationButton.innerHTML = '<span class="button-spinner"></span> Finding matches...';
     const preferences = Object.fromEntries(
@@ -532,20 +774,134 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not find recommendations.");
+      const selectedValue = (name) => String(preferences[name] || "").trim();
+      const selectedRequirements = [];
+      const minimumPriceValue = selectedValue("min_price");
+      const maximumPriceValue = selectedValue("max_price");
+      if (minimumPriceValue || maximumPriceValue) {
+        const priceRange = [
+          minimumPriceValue ? money(minimumPriceValue) : "No minimum",
+          maximumPriceValue ? money(maximumPriceValue) : "No maximum",
+        ].join(" – ");
+        selectedRequirements.push(["Price range", priceRange]);
+      }
+      for (const [name, label] of [
+        ["brand", "Brand"],
+        ["model", "Model"],
+        ["fuel", "Fuel"],
+        ["city", "City"],
+      ]) {
+        const value = selectedValue(name);
+        if (value) selectedRequirements.push([label, value]);
+      }
+      const minimumYear = selectedValue("min_year");
+      if (minimumYear) selectedRequirements.push(["Minimum year", minimumYear]);
+      const maximumDistance = selectedValue("max_distance");
+      if (maximumDistance) {
+        selectedRequirements.push([
+          "Maximum distance",
+          `${Number(maximumDistance).toLocaleString("en-IN")} km`,
+        ]);
+      }
+      if (!selectedRequirements.length) {
+        selectedRequirements.push(["Search", "Any available listing"]);
+      }
+      requestedRequirementsList.replaceChildren();
+      selectedRequirements.forEach(([label, value]) => {
+        const chip = document.createElement("span");
+        chip.className = "requested-requirement-chip";
+        const chipLabel = document.createElement("strong");
+        chipLabel.textContent = `${label}: `;
+        chip.append(chipLabel, document.createTextNode(value));
+        requestedRequirementsList.append(chip);
+      });
+      requestedRequirements.hidden = false;
       const minimumPrice =
         preferences.min_price !== "" ? money(preferences.min_price) : null;
       const maximumPrice =
         preferences.max_price !== "" ? money(preferences.max_price) : null;
       recommendationList.replaceChildren();
-      recommendationPlaceholder.hidden = result.recommendations.length > 0;
+      const hasExactMatches = result.recommendations.length > 0;
+      const carsToShow = hasExactMatches
+        ? result.recommendations
+        : result.alternatives || [];
+      recommendationPlaceholder.hidden = carsToShow.length > 0;
+      if (noMatchExplanation && noMatchExplanationText) {
+        const diagnostics = result.filter_diagnostics || [];
+        noMatchExplanation.hidden = hasExactMatches;
+        if (!noMatchExplanation.hidden) {
+          const firstEmptyFilter = diagnostics.find(
+            (item) => item.remaining === 0,
+          );
+          const title = document.createElement("strong");
+          title.className = "no-match-explanation-title";
+          title.textContent = "Why weren't exact matches found?";
+          noMatchExplanationText.replaceChildren(title);
+
+          if (firstEmptyFilter && result.dataset_count > 0) {
+            const intro = document.createElement("p");
+            intro.textContent =
+              `A car must meet every selected need. Starting with ${result.dataset_count.toLocaleString("en-IN")} listings, the filters narrow the list like this:`;
+            noMatchExplanationText.append(intro);
+
+            const steps = document.createElement("ol");
+            steps.className = "no-match-steps";
+            const firstEmptyIndex = diagnostics.indexOf(firstEmptyFilter);
+            diagnostics.slice(0, firstEmptyIndex + 1).forEach((item) => {
+              const step = document.createElement("li");
+              if (item.label === "Price range") {
+                const priceRange = minimumPriceValue && maximumPriceValue
+                  ? `${money(minimumPriceValue)} to ${money(maximumPriceValue)}`
+                  : minimumPriceValue
+                    ? `at least ${money(minimumPriceValue)}`
+                    : `up to ${money(maximumPriceValue)}`;
+                step.textContent = item.remaining === 0
+                  ? `No listings fall within your selected price range (${priceRange}).`
+                  : `${item.remaining.toLocaleString("en-IN")} listings fall within your selected price range (${priceRange}).`;
+              } else {
+                step.textContent = item.remaining === 0
+                  ? `No listings remain after ${item.label}.`
+                  : `${item.remaining.toLocaleString("en-IN")} listings remain after ${item.label}.`;
+              }
+              if (item === firstEmptyFilter) step.className = "no-match-step-zero";
+              steps.append(step);
+            });
+            noMatchExplanationText.append(steps);
+
+            const firstEmptyNote = document.createElement("p");
+            firstEmptyNote.textContent =
+              `"${firstEmptyFilter.label}" is the first requirement that leaves no candidates. Filters after it also show 0 because there are no listings left to narrow down.`;
+            noMatchExplanationText.append(firstEmptyNote);
+          } else {
+            const summary = document.createElement("p");
+            summary.textContent = result.dataset_count === 0
+              ? "There are no listings in the available dataset to compare with your needs."
+              : "No listing matched the complete combination of your selected needs. Try broadening one or more filters and search again.";
+            noMatchExplanationText.append(summary);
+          }
+
+          const nextStep = document.createElement("p");
+          nextStep.className = "no-match-next-step";
+          nextStep.textContent = carsToShow.length
+            ? "Closest cars are shown below as alternatives, not exact matches. Each card lists the requirements it misses."
+            : firstEmptyFilter
+              ? `Try changing or clearing "${firstEmptyFilter.label}", then search again.`
+              : "Try broadening one or more requirements, then search again.";
+          noMatchExplanationText.append(nextStep);
+        }
+      }
       recommendationCount.textContent = result.count
         ? `${result.recommendations.length} of ${result.count} matching cars`
-        : "No matching cars";
+        : carsToShow.length
+          ? `No exact matches · showing ${carsToShow.length} closest alternatives from ${result.alternative_count} listings`
+          : "No matching cars";
       if (!result.count) {
         recommendationPlaceholder.querySelector("p").textContent =
-          "No listings match this price range and these preferences. Try widening your filters.";
+          carsToShow.length
+            ? "No listing met every filter. The alternatives shown below miss some requirements."
+            : "No listings match all the selected filters. Use the explanation above to see where results dropped to zero.";
       }
-      result.recommendations.forEach((car) => {
+      carsToShow.forEach((car) => {
         const card = document.createElement("article");
         card.className = "recommendation-card";
         const heading = document.createElement("div");
@@ -555,17 +911,30 @@
         const value = document.createElement("span");
         value.className = `recommendation-value value-${car.value_label.toLowerCase().replaceAll(" ", "-")}`;
         value.textContent = car.value_label;
-        heading.append(title, value);
+        if (car.missed_filters?.length) {
+          const nearMatch = document.createElement("span");
+          nearMatch.className = "recommendation-near-match";
+          nearMatch.textContent = "Closest alternative";
+          heading.append(title, nearMatch, value);
+        } else {
+          heading.append(title, value);
+        }
 
         const details = document.createElement("p");
         details.className = "recommendation-details";
         details.textContent = [
           car.year,
           car.fuel,
-          car.transmission,
           car.distance != null ? `${Number(car.distance).toLocaleString("en-IN")} km` : null,
           car.city,
         ].filter((item) => item !== null && item !== "").join(" · ");
+
+        let missedRequirements;
+        if (car.missed_filters?.length) {
+          missedRequirements = document.createElement("p");
+          missedRequirements.className = "recommendation-misses";
+          missedRequirements.textContent = `Does not meet: ${car.missed_filters.join("; ")}`;
+        }
 
         const prices = document.createElement("div");
         prices.className = "recommendation-prices";
@@ -587,7 +956,9 @@
           `Listed price is ${Math.abs(car.price_vs_estimate_percent).toFixed(1)}% ` +
           `${car.price_vs_estimate_percent >= 0 ? "below" : "above"} the model estimate. ` +
           `Typical 90% error range: ${money(car.lower_estimate)} – ${money(car.upper_estimate)}.`;
-        card.append(heading, details, prices, range);
+        card.append(heading, details);
+        if (missedRequirements) card.append(missedRequirements);
+        card.append(prices, range);
         recommendationList.append(card);
       });
       if (recommendationCount && result.count) {
@@ -606,7 +977,6 @@
       recommendationButton.innerHTML = 'Show matching cars <i class="bi bi-arrow-right"></i>';
     }
   });
-
   const compareForm = document.querySelector("[data-compare-form]");
   const compareError = document.getElementById("compareError");
   const compareButton = document.getElementById("compareButton");
@@ -635,7 +1005,17 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ record_ids: recordIds }),
       });
-      const result = await response.json();
+      const text = await response.text();
+      let result;
+      try {
+        result = JSON.parse(text);
+      } catch (_) {
+        throw new Error(
+          response.redirected
+            ? "Your session has expired. Please log in again."
+            : "The server returned an invalid comparison response.",
+        );
+      }
       if (!response.ok) throw new Error(result.error || "Could not compare cars.");
       const resultsPanel = document.getElementById("compareResults");
       resultsPanel.hidden = false;
@@ -671,7 +1051,6 @@
         ["Manufacturing year", "year"],
         ["Kilometres driven", "distance", (value) => value == null ? "Not available" : `${Number(value).toLocaleString("en-IN")} km`],
         ["Fuel type", "fuel"],
-        ["Transmission", "transmission", (value) => value || "Not available in dataset"],
         ["Dataset listed price", "listed_price", money],
         ["Predicted resale price", "predicted_price", money],
         ["Lower estimate", "lower_estimate", money],

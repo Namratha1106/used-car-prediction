@@ -8,12 +8,13 @@
   <section class="panel recommendation-form-panel">
     <div class="panel-heading"><div><div class="eyebrow">YOUR REQUIREMENTS</div><h3>Choose a price range</h3></div><span class="step-badge"><i class="bi bi-sliders"></i></span></div>
     <form id="recommendationForm" data-recommendation-form>
+      <p class="form-help-copy">All filters are optional. Leave them blank to search the full dataset. Matching cars appear after you click “Show matching cars.”</p>
       <div class="recommendation-price-range">
         <div class="field-group"><label for="min-price">Minimum price</label><div class="input-shell"><input id="min-price" name="min_price" type="number" min="0" step="any" placeholder="No minimum"><span class="input-suffix">₹ INR</span></div></div>
         <div class="field-group"><label for="max-price">Maximum price</label><div class="input-shell"><input id="max-price" name="max_price" type="number" min="0" step="any" placeholder="No maximum"><span class="input-suffix">₹ INR</span></div></div>
       </div>
       <div class="recommendation-filter-grid">
-        {% for key, title in [('brand', 'Preferred brand'), ('model', 'Preferred model'), ('fuel', 'Fuel type'), ('transmission', 'Transmission'), ('city', 'City')] %}
+        {% for key, title in [('brand', 'Preferred brand'), ('model', 'Preferred model'), ('fuel', 'Fuel type'), ('city', 'City')] %}
           {% if key in filter_specs %}
           <div class="field-group"><label for="recommend-{{ key }}">{{ title }}</label>
             {% if filter_specs[key].free_text %}
@@ -33,8 +34,16 @@
       <div class="form-actions"><button class="button button-primary" type="submit" id="recommendButton">Show matching cars <i class="bi bi-arrow-right"></i></button><button class="button button-outline" type="reset">Clear filters</button></div>
     </form>
   </section>
+  {% if 'brand' in filter_specs and 'model' in filter_specs %}
+  <script type="application/json" id="brand-model-options">{{ {'brand_field': 'brand', 'model_field': 'model', 'models_by_brand': brand_model_options}|tojson }}</script>
+  {% endif %}
   <section class="panel recommendations-results" aria-live="polite">
     <div class="recommendations-heading"><div><div class="eyebrow">MATCHES FROM YOUR DATA</div><h3 id="recommendationCount">Your shortlist</h3></div><i class="bi bi-car-front"></i></div>
+    <div class="requested-requirements" id="requestedRequirements" aria-label="Your requested needs" hidden>
+      <strong class="requested-requirements-title">Your requested needs</strong>
+      <div class="requested-requirements-list" id="requestedRequirementsList"></div>
+    </div>
+    <div class="notice notice-info no-match-explanation" id="noMatchExplanation" role="status" hidden><i class="bi bi-info-circle"></i><div id="noMatchExplanationText"></div></div>
     <div class="recommendation-placeholder" id="recommendationPlaceholder"><i class="bi bi-search"></i><p>Choose a price range or leave it open to see matching cars from the available dataset.</p></div>
     <div class="recommendation-list" id="recommendationList"></div>
   </section>

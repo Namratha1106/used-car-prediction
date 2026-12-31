@@ -48,6 +48,10 @@ The fitted preprocessing/model pipelines, evaluation metadata, and recommendatio
 listing snapshot are written to `models/`; the prediction history database is
 created in `database/`.
 
+Create a personal account from the login page using your email, username, and
+password. Sign in with all three credentials; passwords are stored as hashes in
+the local SQLite database. There is no shared demo account.
+
 ## Dataset and model handling
 
 - The target is identified from the actual CSV headers; malformed, non-positive,
@@ -83,8 +87,7 @@ created in `database/`.
   compare each listing's price with a grouped out-of-fold estimate. Best-value
   ranking prioritizes the largest listing-price discount versus the model
   estimate, with newer and lower-mileage listings as tie-breakers. Users can also
-  rank by newer year or low mileage, and filter by fuel type and transmission
-  where present.
+  rank by newer year or low mileage, and filter by fuel type where present.
   Recommendations and car comparisons use actual CSV
   records and model predictions; they are based on the dataset snapshot, not live
   marketplace listings. The dataset has no listing dates, so freshness and

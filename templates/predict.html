@@ -45,14 +45,27 @@
   <aside class="prediction-aside">
     <section class="result-card" id="predictionResult" aria-live="polite">
       <div class="result-topline"><span class="result-pulse"></span> PRICE ESTIMATE</div><div class="result-placeholder"><div class="result-illustration"><i class="bi bi-car-front-fill"></i><span class="spark spark-a"></span><span class="spark spark-b"></span></div><h3>Your estimate<br>starts here.</h3><p>Complete the vehicle profile and generate an estimate to see the result.</p></div>
-      <div class="result-success" hidden><span class="result-label">PREDICTED RESALE VALUE</span><strong id="predictedPrice">₹0</strong><div class="estimate-range"><span>Typical 90% error range</span><strong id="predictionRange">—</strong></div><div class="result-rule"></div><div class="result-model-row"><span>Powered by</span><strong id="predictedModel">—</strong></div><p class="result-disclaimer" id="predictionConfidence">Estimate based on the training data. Actual market prices may vary.</p><a class="result-history-link" id="predictionReportLink" href="#" hidden>Download PDF report <i class="bi bi-download"></i></a><br><a href="{{ url_for('recommendations_page') }}" class="result-history-link">Find cars within your budget <i class="bi bi-arrow-right"></i></a><br><a href="{{ url_for('history_page') }}" class="result-history-link">View prediction history <i class="bi bi-arrow-right"></i></a></div>
+      <div class="result-success" hidden><span class="result-label">PREDICTED RESALE VALUE</span><strong id="predictedPrice">₹0</strong><div class="estimate-range"><span>Typical 90% error range</span><strong id="predictionRange">—</strong></div><div class="result-rule"></div><div class="result-model-row"><span>Powered by</span><strong id="predictedModel">—</strong></div><p class="result-disclaimer" id="predictionConfidence">Estimate based on the training data. Actual market prices may vary.</p><p class="prediction-saved" id="predictionSavedStatus" hidden><i class="bi bi-check-circle-fill"></i> Estimate saved to prediction history.</p><a class="result-history-link" id="predictionReportLink" href="#" hidden>Download PDF report <i class="bi bi-download"></i></a><br><a href="{{ url_for('recommendations_page') }}" class="result-history-link">Find cars within your budget <i class="bi bi-arrow-right"></i></a><br><a href="{{ url_for('history_page') }}" class="result-history-link">View prediction history <i class="bi bi-arrow-right"></i></a></div>
     </section>
     <section class="mini-insight"><div class="mini-icon"><i class="bi bi-lightbulb"></i></div><div><strong>Model tip</strong><p>The selected model is chosen by grouped cross-validation MAE; the separate test set is not used for selection.</p><a href="{{ url_for('performance_page') }}">See model performance <i class="bi bi-arrow-up-right"></i></a></div></section>
   </aside>
 </div>
+{% if prediction_brand_field and prediction_model_field %}
+<script type="application/json" id="prediction-brand-model-options">{{ {'brand_field': prediction_brand_field, 'model_field': prediction_model_field, 'models_by_brand': brand_model_options}|tojson }}</script>
+{% endif %}
 <section class="panel why-price-panel" id="whyPricePanel" hidden>
   <div class="panel-heading"><div><div class="eyebrow">EXPLAINABLE ESTIMATE</div><h3>Why This Price?</h3></div><span class="chart-note" id="shapScaleNote"></span></div>
   <p class="why-price-copy">SHAP shows how each input moved this model's output relative to its baseline. These are associations learned from the data, not causal effects.</p>
+  <div class="prediction-calculation">
+    <h4>How this estimate was calculated</h4>
+    <p class="prediction-formula" id="predictionFormula"></p>
+    <div class="prediction-calculation-values" id="predictionCalculationValues"></div>
+    <details class="prediction-calculation-details" id="predictionCalculationDetails" hidden>
+      <summary id="predictionCalculationDetailsSummary"></summary>
+      <div id="predictionCalculationDetailsBody"></div>
+    </details>
+    <p class="prediction-calculation-note" id="predictionCalculationNote"></p>
+  </div>
   <div class="why-price-grid">
     <div><h4>Largest individual contributions</h4><div class="chart-wrap chart-wrap-tall"><canvas data-chart-id="shap-waterfall"></canvas></div></div>
     <div><h4>Similar dataset vehicles</h4><div class="similar-vehicle-list" id="similarVehicles"></div></div>

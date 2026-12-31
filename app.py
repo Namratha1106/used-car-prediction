@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
 import sqlite3
 import csv
 import io
+from secrets import token_hex
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -13,7 +16,7 @@ from typing import Any, Iterator
 import joblib
 import numpy as np
 import pandas as pd
-from flask import Flask, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Flask, jsonify, redirect, render_template, request, send_file, session, url_for
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
@@ -22,7 +25,10 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
 from sklearn.linear_model import LinearRegression
+from sklearn.tree import DecisionTreeRegressor
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from model_utils import add_engineered_features
 
@@ -54,6 +60,17 @@ def connect_database() -> sqlite3.Connection:
             model_name TEXT NOT NULL,
             predicted_price REAL NOT NULL,
             car_details TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
         )
         """
     )
@@ -108,6 +125,18 @@ def model_label(key: str, metadata: dict[str, Any]) -> str:
     return str(metadata["metrics"][key]["name"])
 
 
+def format_indian_currency(value: float) -> str:
+    rounded = f"{value:.0f}"
+    sign = "-" if rounded.startswith("-") else ""
+    digits = rounded.lstrip("-")
+    groups = [digits[-3:]]
+    digits = digits[:-3]
+    while digits:
+        groups.append(digits[-2:])
+        digits = digits[:-2]
+    return f"₹{sign}{','.join(reversed(groups))}"
+
+
 def model_input_frame(
     values: dict[str, Any], metadata: dict[str, Any]
 ) -> pd.DataFrame:
@@ -129,6 +158,26 @@ def required_prediction_fields(metadata: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(column for column in required if column in specs))
 
 
+def build_brand_model_options(
+    recommendation_data: dict[str, Any],
+) -> dict[str, list[str]]:
+    fields = recommendation_data.get("fields", {})
+    brand_column = fields.get("brand")
+    model_column = fields.get("model")
+    models_by_brand: dict[str, set[str]] = {}
+    if not brand_column or not model_column:
+        return {}
+    for record in recommendation_data.get("records", []):
+        brand = str(record.get(brand_column) or "").strip()
+        model = str(record.get(model_column) or "").strip()
+        if brand and model:
+            models_by_brand.setdefault(brand.casefold(), set()).add(model)
+    return {
+        brand: sorted(models, key=str.casefold)
+        for brand, models in models_by_brand.items()
+    }
+
+
 def explain_prediction(
     model: Any,
     model_key: str,
@@ -146,7 +195,7 @@ def explain_prediction(
         transformed = transformed.toarray()
     if isinstance(estimator, DummyRegressor):
         contributions = np.zeros((1, len(metadata["feature_columns"])), dtype=float)
-        base_value = float(estimator.constant_[0])
+        base_value = float(np.asarray(estimator.constant_).reshape(-1)[0])
     else:
         if isinstance(estimator, LinearRegression):
             reference = (
@@ -194,6 +243,97 @@ def explain_prediction(
         "output_scale": "log-price" if model_key.endswith("_log") else "rupees",
         "features": details,
     }
+
+
+def prediction_calculation(model: Any, row: pd.DataFrame) -> dict[str, Any]:
+    is_log_price = isinstance(model, TransformedTargetRegressor)
+    fitted = model.regressor_ if is_log_price else model
+    preprocessor = fitted.named_steps["preprocessor"]
+    estimator = fitted.named_steps["regressor"]
+    transformed = preprocessor.transform(row)
+    if hasattr(transformed, "toarray"):
+        transformed = transformed.toarray()
+    transformed_values = np.asarray(transformed, dtype=float).reshape(-1)
+    output: dict[str, Any] = {
+        "output_scale": "log-price" if is_log_price else "rupees",
+        "is_log_price": is_log_price,
+    }
+
+    if isinstance(estimator, LinearRegression):
+        coefficients = np.asarray(estimator.coef_, dtype=float).reshape(-1)
+        feature_names = preprocessor.get_feature_names_out().tolist()
+        if len(feature_names) != len(transformed_values) or len(coefficients) != len(
+            transformed_values
+        ):
+            raise ValueError(
+                "The linear model coefficients do not match the transformed input features."
+            )
+        terms = [
+            {
+                "feature": feature_name,
+                "input": float(input_value),
+                "coefficient": float(coefficient),
+                "contribution": float(input_value * coefficient),
+            }
+            for feature_name, input_value, coefficient in zip(
+                feature_names, transformed_values, coefficients
+            )
+            if input_value * coefficient != 0
+        ]
+        intercept = float(np.asarray(estimator.intercept_).reshape(-1)[0])
+        output.update(
+            {
+                "kind": "linear_regression",
+                "intercept": intercept,
+                "terms": terms,
+                "model_output": intercept
+                + sum(term["contribution"] for term in terms),
+            }
+        )
+    elif isinstance(estimator, DecisionTreeRegressor):
+        leaf_id = int(estimator.apply(transformed)[0])
+        decision_path = estimator.decision_path(transformed)
+        output.update(
+            {
+                "kind": "decision_tree",
+                "leaf_id": leaf_id,
+                "leaf_value": float(
+                    np.asarray(estimator.tree_.value[leaf_id]).reshape(-1)[0]
+                ),
+                "split_count": max(0, int(decision_path.nnz) - 1),
+            }
+        )
+        output["model_output"] = output["leaf_value"]
+    elif isinstance(estimator, (RandomForestRegressor, ExtraTreesRegressor)):
+        tree_predictions = [
+            float(tree.predict(transformed)[0]) for tree in estimator.estimators_
+        ]
+        output.update(
+            {
+                "kind": (
+                    "random_forest"
+                    if isinstance(estimator, RandomForestRegressor)
+                    else "extra_trees"
+                ),
+                "tree_count": len(tree_predictions),
+                "tree_predictions": tree_predictions,
+                "model_output": float(np.mean(tree_predictions)),
+            }
+        )
+    elif isinstance(estimator, DummyRegressor):
+        baseline = float(np.asarray(estimator.constant_).reshape(-1)[0])
+        output.update(
+            {
+                "kind": "median_baseline",
+                "baseline": baseline,
+                "model_output": baseline,
+            }
+        )
+    else:
+        raise TypeError(
+            f"Unsupported estimator for prediction calculation: {type(estimator).__name__}."
+        )
+    return output
 
 
 def find_similar_vehicles(
@@ -375,19 +515,129 @@ def create_prediction_pdf(
 
 def create_app() -> Flask:
     app = Flask(__name__)
+    app.config["SECRET_KEY"] = os.getenv("APP_SECRET_KEY") or token_hex(32)
     connect_database().close()
     models, metadata, recommendation_data, artifact_error = load_artifacts()
     app.config["MODELS"] = models
     app.config["METADATA"] = metadata
     app.config["RECOMMENDATION_DATA"] = recommendation_data
     app.config["ARTIFACT_ERROR"] = artifact_error
+    app.config["BRAND_MODEL_OPTIONS"] = build_brand_model_options(recommendation_data)
+
+    @app.before_request
+    def require_login() -> Any:
+        if app.config.get("TESTING"):
+            return None
+        if request.endpoint in (
+            "login",
+            "login_post",
+            "register",
+            "register_post",
+            "logout",
+            "static",
+        ):
+            return None
+        if session.get("authenticated"):
+            return None
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Please log in."}), 401
+        return redirect(url_for("login", next=request.full_path.rstrip("?")))
 
     @app.context_processor
     def inject_navigation_state() -> dict[str, Any]:
         return {
             "dataset_ready": app.config["MODELS"] is not None,
             "artifact_error": app.config["ARTIFACT_ERROR"],
+            "current_user": session.get("username"),
         }
+
+    @app.get("/login")
+    def login():
+        if session.get("authenticated"):
+            return redirect(url_for("home"))
+        return render_template("login.html", next_url=request.args.get("next", url_for("home")))
+
+    @app.post("/login")
+    def login_post():
+        email = request.form.get("email", "").strip().casefold()
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        with database_connection() as connection:
+            user = connection.execute(
+                """
+                SELECT email, username, password_hash
+                FROM users
+                WHERE email = ? AND username = ?
+                """,
+                (email, username),
+            ).fetchone()
+        if not user or not check_password_hash(user["password_hash"], password):
+            return render_template(
+                "login.html",
+                next_url=request.form.get("next", url_for("home")),
+                error="Email, username, or password is incorrect.",
+            ), 401
+        session.clear()
+        session["authenticated"] = True
+        session["username"] = user["username"]
+        session["email"] = user["email"]
+        next_url = request.form.get("next", "")
+        return redirect(next_url if next_url.startswith("/") else url_for("home"))
+
+    @app.get("/register")
+    def register():
+        if session.get("authenticated"):
+            return redirect(url_for("home"))
+        return render_template("register.html")
+
+    @app.post("/register")
+    def register_post():
+        email = request.form.get("email", "").strip().casefold()
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return render_template("register.html", error="Enter a valid email address."), 400
+        if not 3 <= len(username) <= 40:
+            return render_template(
+                "register.html", error="Username must be between 3 and 40 characters."
+            ), 400
+        if not 8 <= len(password) <= 128:
+            return render_template(
+                "register.html", error="Password must be between 8 and 128 characters."
+            ), 400
+        try:
+            with database_connection() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO users (email, username, password_hash, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        email,
+                        username,
+                        generate_password_hash(password),
+                        datetime.now().isoformat(timespec="seconds"),
+                    ),
+                )
+                user = connection.execute(
+                    "SELECT email, username FROM users WHERE email = ?",
+                    (email,),
+                ).fetchone()
+        except sqlite3.IntegrityError:
+            return render_template(
+                "register.html",
+                error="That email or username is already registered.",
+            ), 409
+        session.clear()
+        session["authenticated"] = True
+        session["username"] = user["username"]
+        session["email"] = user["email"]
+        return redirect(url_for("home"))
+
+    @app.get("/logout")
+    def logout():
+        session.clear()
+        return redirect(url_for("login"))
 
     def filtered_history():
         clauses = []
@@ -440,11 +690,18 @@ def create_app() -> Flask:
             return redirect(url_for("home"))
         return render_template(
             "predict.html",
-            feature_specs=metadata["feature_specs"],
+            feature_specs={
+                key: spec
+                for key, spec in metadata["feature_specs"].items()
+                if key.casefold() != "transmission"
+            },
             required_feature_keys=required_prediction_fields(metadata),
             model_metrics=metadata["metrics"],
             best_model=metadata["best_model"],
             metadata_shap=metadata["shap"],
+            prediction_brand_field=metadata["recommendation_fields"].get("brand"),
+            prediction_model_field=metadata["recommendation_fields"].get("model"),
+            brand_model_options=app.config["BRAND_MODEL_OPTIONS"],
         )
 
     @app.get("/recommendations")
@@ -456,12 +713,13 @@ def create_app() -> Flask:
         filter_specs = {
             key: specs[column]
             for key, column in fields.items()
-            if key in ("brand", "model", "fuel", "transmission", "city", "year", "distance")
+            if key in ("brand", "model", "fuel", "city", "year", "distance")
             and column in specs
         }
         return render_template(
             "recommendations.html",
             filter_specs=filter_specs,
+            brand_model_options=app.config["BRAND_MODEL_OPTIONS"],
             fields=fields,
             analysis=metadata["analysis"],
             market_data_note=metadata["market_data_note"],
@@ -531,7 +789,6 @@ def create_app() -> Flask:
                     "year": record.get(fields.get("year", "")),
                     "distance": record.get(fields.get("distance", "")),
                     "fuel": record.get(fields.get("fuel", ""), ""),
-                    "transmission": record.get(fields.get("transmission", "")),
                     "city": record.get(fields.get("city", ""), ""),
                     "listed_price": float(record["listed_price"]),
                     "predicted_price": price,
@@ -570,6 +827,8 @@ def create_app() -> Flask:
         maximum_price = payload.get("max_price")
         if maximum_price in (None, "") and payload.get("budget") not in (None, ""):
             maximum_price = payload["budget"]
+        if maximum_price in (None, ""):
+            maximum_price = None
         for key, raw_value in (
             ("min_price", payload.get("min_price")),
             ("max_price", maximum_price),
@@ -604,7 +863,8 @@ def create_app() -> Flask:
         fields = recommendation_data["fields"]
         specs = metadata["feature_specs"]
         filters: dict[str, str] = {}
-        for filter_key in ("brand", "model", "fuel", "transmission", "city"):
+        filter_labels: dict[str, str] = {}
+        for filter_key in ("brand", "model", "fuel", "city"):
             raw_value = payload.get(filter_key, "")
             value = str(raw_value).strip() if raw_value is not None else ""
             if not value:
@@ -616,6 +876,7 @@ def create_app() -> Flask:
             if options and value.casefold() not in {option.casefold() for option in options}:
                 return jsonify({"error": f"Select a listed {filter_key} option."}), 400
             filters[filter_key] = value.casefold()
+            filter_labels[filter_key] = value
 
         numeric_filters: dict[str, float] = {}
         for key in ("min_year", "max_distance"):
@@ -635,35 +896,12 @@ def create_app() -> Flask:
         if ranking not in ("best_value", "newest", "low_mileage"):
             return jsonify({"error": "Choose a valid recommendation ranking."}), 400
         fields_map = fields
-        matches = []
-        for row in recommendation_data["records"]:
+        year_column = fields_map.get("year")
+        distance_column = fields_map.get("distance")
+
+        def recommendation_for(row: dict[str, Any]) -> dict[str, Any]:
             listed_price = float(row["listed_price"])
-            if minimum_price is not None and listed_price < minimum_price:
-                continue
-            if maximum_price is not None and listed_price > maximum_price:
-                continue
-            if any(
-                str(row.get(fields_map[key], "")).strip().casefold() != value
-                for key, value in filters.items()
-            ):
-                continue
-            year_column = fields_map.get("year")
-            if "min_year" in numeric_filters and year_column:
-                try:
-                    if float(row.get(year_column) or 0) < numeric_filters["min_year"]:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-            distance_column = fields_map.get("distance")
-            if "max_distance" in numeric_filters and distance_column:
-                try:
-                    if float(row.get(distance_column) or 0) > numeric_filters["max_distance"]:
-                        continue
-                except (TypeError, ValueError):
-                    continue
             estimated_price = max(0.0, float(row["estimated_price"]))
-            lower_estimate = max(0.0, estimated_price - interval_error)
-            upper_estimate = estimated_price + interval_error
             price_vs_estimate_percent = (
                 (estimated_price - listed_price) / estimated_price * 100
                 if estimated_price > 0
@@ -675,52 +913,115 @@ def create_app() -> Flask:
                 value_label = "Above model estimate"
             else:
                 value_label = "Near model estimate"
-            matches.append(
-                {
-                    "brand": row.get(fields_map.get("brand", ""), ""),
-                    "model": row.get(fields_map.get("model", ""), ""),
-                    "variant": row.get(fields_map.get("variant", ""), ""),
-                    "fuel": row.get(fields_map.get("fuel", ""), ""),
-                    "transmission": row.get(fields_map.get("transmission", ""), ""),
-                    "city": row.get(fields_map.get("city", ""), ""),
-                    "year": row.get(year_column) if year_column else None,
-                    "distance": row.get(distance_column) if distance_column else None,
-                    "listed_price": listed_price,
-                    "estimated_price": estimated_price,
-                    "lower_estimate": lower_estimate,
-                    "upper_estimate": upper_estimate,
-                    "price_vs_estimate_percent": price_vs_estimate_percent,
-                    "value_label": value_label,
-                }
+            return {
+                "brand": row.get(fields_map.get("brand", ""), ""),
+                "model": row.get(fields_map.get("model", ""), ""),
+                "variant": row.get(fields_map.get("variant", ""), ""),
+                "fuel": row.get(fields_map.get("fuel", ""), ""),
+                "city": row.get(fields_map.get("city", ""), ""),
+                "year": row.get(year_column) if year_column else None,
+                "distance": row.get(distance_column) if distance_column else None,
+                "listed_price": listed_price,
+                "estimated_price": estimated_price,
+                "lower_estimate": max(0.0, estimated_price - interval_error),
+                "upper_estimate": estimated_price + interval_error,
+                "price_vs_estimate_percent": price_vs_estimate_percent,
+                "value_label": value_label,
+            }
+
+        def ranking_key(car: dict[str, Any]) -> tuple[float, float, float]:
+            year = float(car["year"]) if car["year"] is not None else 0.0
+            distance = (
+                float(car["distance"])
+                if isinstance(car["distance"], (int, float))
+                else float("inf")
             )
-        if ranking == "newest":
-            matches.sort(
-                key=lambda row: (
-                    -(float(row["year"]) if row["year"] is not None else 0),
-                    -row["price_vs_estimate_percent"],
-                    row["distance"] if isinstance(row["distance"], (int, float)) else float("inf"),
+            if ranking == "newest":
+                return (-year, -car["price_vs_estimate_percent"], distance)
+            if ranking == "low_mileage":
+                return (distance, -car["price_vs_estimate_percent"], -year)
+            return (-car["price_vs_estimate_percent"], -year, distance)
+
+        filter_steps = []
+        if minimum_price is not None or maximum_price is not None:
+            filter_steps.append(
+                (
+                    "Price range",
+                    lambda row: (
+                        (minimum_price is None or float(row["listed_price"]) >= minimum_price)
+                        and (maximum_price is None or float(row["listed_price"]) <= maximum_price)
+                    ),
                 )
             )
-        elif ranking == "low_mileage":
-            matches.sort(
-                key=lambda row: (
-                    row["distance"] if isinstance(row["distance"], (int, float)) else float("inf"),
-                    -row["price_vs_estimate_percent"],
-                    -(float(row["year"]) if row["year"] is not None else 0),
+        for filter_key, expected in filters.items():
+            column = fields_map[filter_key]
+            filter_steps.append(
+                (
+                    f"{filter_key.title()}: {filter_labels[filter_key]}",
+                    lambda row, column=column, expected=expected: (
+                        str(row.get(column, "")).strip().casefold() == expected
+                    ),
                 )
             )
-        else:
-            matches.sort(
-                key=lambda row: (
-                    -row["price_vs_estimate_percent"],
-                    -(float(row["year"]) if row["year"] is not None else 0),
-                    row["distance"] if isinstance(row["distance"], (int, float)) else float("inf"),
-                )
+        if "min_year" in numeric_filters and year_column:
+            minimum_year = numeric_filters["min_year"]
+
+            def meets_minimum_year(row):
+                try:
+                    return float(row.get(year_column) or 0) >= minimum_year
+                except (TypeError, ValueError):
+                    return False
+
+            filter_steps.append(
+                (f"Minimum model year: {minimum_year:g}", meets_minimum_year)
+            )
+        if "max_distance" in numeric_filters and distance_column:
+            maximum_distance = numeric_filters["max_distance"]
+
+            def meets_maximum_distance(row):
+                try:
+                    return float(row.get(distance_column) or 0) <= maximum_distance
+                except (TypeError, ValueError):
+                    return False
+
+            filter_steps.append(
+                (f"Maximum distance: {maximum_distance:,.0f} km", meets_maximum_distance)
+            )
+
+        remaining_records = recommendation_data["records"]
+        filter_diagnostics = []
+        for label, matches_filter in filter_steps:
+            remaining_records = [
+                row for row in remaining_records if matches_filter(row)
+            ]
+            filter_diagnostics.append(
+                {"label": label, "remaining": len(remaining_records)}
+            )
+        matches = [recommendation_for(row) for row in remaining_records]
+        matches.sort(key=ranking_key)
+        alternatives = []
+        if not matches and filter_steps:
+            for row in recommendation_data["records"]:
+                missed_filters = [
+                    label
+                    for label, matches_filter in filter_steps
+                    if not matches_filter(row)
+                ]
+                if missed_filters:
+                    car = recommendation_for(row)
+                    car["missed_filters"] = missed_filters
+                    alternatives.append(car)
+            alternatives.sort(
+                key=lambda car: (len(car["missed_filters"]),) + ranking_key(car)
             )
         return jsonify(
             {
                 "count": len(matches),
                 "recommendations": matches[:12],
+                "dataset_count": len(recommendation_data["records"]),
+                "filter_diagnostics": filter_diagnostics if not matches else [],
+                "alternative_count": len(alternatives),
+                "alternatives": alternatives[:12],
                 "market_data_note": metadata["market_data_note"],
             }
         )
@@ -814,6 +1115,9 @@ def create_app() -> Flask:
                     }
                 )
         try:
+            calculation = prediction_calculation(
+                app.config["MODELS"][selected_model], row
+            )
             explanation = explain_prediction(
                 app.config["MODELS"][selected_model],
                 selected_model,
@@ -823,9 +1127,9 @@ def create_app() -> Flask:
                     recommendation_data["records"][:100]
                 ).reindex(columns=metadata["feature_columns"]),
             )
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            app.logger.exception("SHAP explanation failed for prediction")
-            return jsonify({"error": f"The prediction was generated, but its explanation failed: {exc}"}), 500
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+            app.logger.exception("Prediction calculation explanation failed")
+            return jsonify({"error": f"The prediction was generated, but its calculation explanation failed: {exc}"}), 500
         similar_vehicles = find_similar_vehicles(
             values, recommendation_data, metadata
         )
@@ -850,7 +1154,7 @@ def create_app() -> Flask:
         return jsonify(
             {
                 "predicted_price": amount,
-                "formatted_price": f"₹{amount:,.0f}",
+                "formatted_price": format_indian_currency(amount),
                 "model_key": selected_model,
                 "model_name": model_name,
                 "lower_estimate": max(0.0, amount - interval_error),
@@ -860,6 +1164,7 @@ def create_app() -> Flask:
                     if unfamiliar
                     else "Typical 90% error range calibrated from grouped cross-validation."
                 ),
+                "calculation": calculation,
                 "unfamiliar_features": unfamiliar,
                 "distribution_flags": distribution_flags,
                 "explanation": explanation,
